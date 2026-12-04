@@ -1,0 +1,7 @@
+/target/
+/apps/desktop/node_modules/
+/apps/desktop/dist/
+**/__pycache__/
+.venv/
+.DS_Store
+*.log
