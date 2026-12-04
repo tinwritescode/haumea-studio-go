@@ -1,0 +1,77 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  frontend:
+    name: Desktop Frontend (TypeScript & Vitest)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: apps/desktop/pnpm-lock.yaml
+      - name: Install dependencies
+        run: pnpm --dir apps/desktop install --frozen-lockfile
+      - name: Typecheck
+        run: pnpm --dir apps/desktop typecheck
+      - name: Unit tests
+        run: pnpm --dir apps/desktop test
+      - name: Production build
+        run: pnpm --dir apps/desktop build
+
+  rust:
+    name: Rust Workspace (Clippy, Tests & Headless CLI)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Tauri Linux system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev \
+            libgtk-3-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            patchelf
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: apps/desktop/pnpm-lock.yaml
+      - name: Build frontend dist for Tauri compile context
+        run: |
+          pnpm --dir apps/desktop install --frozen-lockfile
+          pnpm --dir apps/desktop build
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Clippy (-D warnings)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Workspace tests
+        run: cargo test --workspace
+      - name: Build haumea-headless & verify golden Pawn roundtrips
+        run: |
+          cargo build -p haumea-ipc --bin haumea-headless
+          mkdir -p /tmp/rt_v1 /tmp/rt_v2
+          for f in hv_rotation.pwn hv_native.pwn hv_streamer.pwn hv_removals.pwn; do
+            ./target/debug/haumea-headless --pawn-roundtrip "tests/fixtures/pawn/maps/$f" "/tmp/rt_v1/$f"
+            ./target/debug/haumea-headless --pawn-roundtrip "/tmp/rt_v1/$f" "/tmp/rt_v2/$f"
+            diff -u "/tmp/rt_v1/$f" "/tmp/rt_v2/$f"
+          done
