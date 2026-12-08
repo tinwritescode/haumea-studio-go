@@ -122,18 +122,21 @@ function createZUpPanelGeometry(
   return geo;
 }
 
-function drawSampMultilineCanvas(
-  ctx: CanvasRenderingContext2D,
-  text: string,
-  width: number,
-  height: number,
-  defaultHex: string,
-  fontPx: number,
-  fontFace: string,
-  bold: boolean,
-  alignment: number,
-  shadow: boolean,
-): void {
+interface DrawSampTextOptions {
+  ctx: CanvasRenderingContext2D;
+  text: string;
+  width: number;
+  height: number;
+  defaultHex: string;
+  fontPx: number;
+  fontFace: string;
+  bold: boolean;
+  alignment: number;
+  shadow: boolean;
+}
+
+function drawSampMultilineCanvas(opts: DrawSampTextOptions): void {
+  const { ctx, text, width, height, defaultHex, fontPx, fontFace, bold, alignment, shadow } = opts;
   const lines = parseSampColorLines(text, defaultHex);
   ctx.font = `${bold ? "700 " : ""}${fontPx}px "${fontFace}", sans-serif`;
   ctx.textBaseline = "middle";
@@ -185,18 +188,18 @@ function createMaterialTextTexture(
     const fontScale = canvas.height / 140;
     const px = Math.max(14, Math.min(82, Math.round((mat.font_size || 24) * fontScale)));
     const defaultHex = argbToHexColor(mat.font_color_argb) ?? "#ffffff";
-    drawSampMultilineCanvas(
+    drawSampMultilineCanvas({
       ctx,
-      mat.text,
-      canvas.width,
-      canvas.height,
+      text: mat.text,
+      width: canvas.width,
+      height: canvas.height,
       defaultHex,
-      px,
-      mat.font_face.trim() || "Arial",
-      mat.bold,
-      mat.alignment,
-      false,
-    );
+      fontPx: px,
+      fontFace: mat.font_face.trim() || "Arial",
+      bold: mat.bold,
+      alignment: mat.alignment,
+      shadow: false,
+    });
   }
 
   const texture = new THREE.CanvasTexture(canvas);
@@ -222,18 +225,18 @@ function create3DLabelTexture(text: string, colorHex: string): THREE.CanvasTextu
 
     const lineCount = text.replace(/\r\n/g, "\n").replace(/\\n/g, "\n").split("\n").length;
     const px = Math.max(18, Math.min(34, Math.floor(124 / Math.max(1, lineCount))));
-    drawSampMultilineCanvas(
+    drawSampMultilineCanvas({
       ctx,
       text,
-      canvas.width,
-      canvas.height,
-      colorHex,
-      px,
-      "Inter, Arial",
-      true,
-      1,
-      true,
-    );
+      width: canvas.width,
+      height: canvas.height,
+      defaultHex: colorHex,
+      fontPx: px,
+      fontFace: "Inter, Arial",
+      bold: true,
+      alignment: 1,
+      shadow: true,
+    });
   }
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
@@ -776,6 +779,7 @@ export function SceneViewport({
     const wallSmallGeo = createZUpPanelGeometry(0.18, 3.2, 3.2);
     const bulbGeo = new THREE.SphereGeometry(0.18, 12, 12);
     const beaconGeo = new THREE.OctahedronGeometry(0.55, 0);
+    beaconGeo.translate(0, 0, 0.6);
 
     fallbackGeoRef.current = fallbackGeo;
     signGeoRef.current = signGeo;
@@ -1088,10 +1092,13 @@ export function SceneViewport({
           }
           const wantsTex =
             ov.texture_name.trim().length > 0 &&
-            ov.texture_name.trim().toLowerCase() !== "none" &&
-            ov.source_model >= 0;
+            ov.texture_name.trim().toLowerCase() !== "none";
           if (wantsTex) {
-            void loadCachedTexture(ov.txd_name, ov.texture_name, ov.source_model).then((tex) => {
+            void loadCachedTexture(
+              ov.txd_name,
+              ov.texture_name,
+              ov.source_model !== -1 ? ov.source_model : undefined,
+            ).then((tex) => {
               if (gen !== mountGenRef.current || !tex) return;
               if (targetMesh.material !== mats) return;
               mat.map = tex;
@@ -1222,11 +1229,12 @@ export function SceneViewport({
           scene.add(gzMesh);
           nodeMapRef.current.set(obj.id, gzMesh);
         }
-        gzMesh.position.set((minX + maxX) * 0.5, (minY + maxY) * 0.5, obj.position.z + 0.5);
+        gzMesh.position.set((minX + maxX) * 0.5, (minY + maxY) * 0.5, obj.position.z);
         gzMesh.rotation.set(0, 0, 0);
         if (gzMesh.userData.materialSig !== sig) {
           disposeObjectResources(gzMesh);
           const geo = new THREE.BoxGeometry(w, d, 1.2);
+          geo.translate(0, 0, 0.6);
           gzMesh.geometry = geo;
           gzMesh.userData.ownedGeometry = geo;
           gzMesh.material = new THREE.MeshStandardMaterial({
@@ -1245,7 +1253,7 @@ export function SceneViewport({
 
       // MapIcon beacon
       if (obj.kind === "mapicon") {
-        const sig = `mapicon|${obj.model_id}|${isSelected ? 1 : 0}`;
+        const sig = `mapicon|${obj.model_id}|${obj.extra.color ?? ""}|${isSelected ? 1 : 0}`;
         let iconMesh: THREE.Mesh;
         if (existingNode instanceof THREE.Mesh) {
           iconMesh = existingNode;
@@ -1261,12 +1269,13 @@ export function SceneViewport({
           scene.add(iconMesh);
           nodeMapRef.current.set(obj.id, iconMesh);
         }
-        iconMesh.position.set(obj.position.x, obj.position.y, obj.position.z + 0.6);
+        iconMesh.position.set(obj.position.x, obj.position.y, obj.position.z);
         if (iconMesh.userData.materialSig !== sig) {
           disposeObjectResources(iconMesh);
+          const iconColor = argbToHexColor(hexToArgb(obj.extra.color ?? "#facc15")) ?? "#facc15";
           iconMesh.geometry = beaconGeoRef.current ?? fallbackGeo;
           iconMesh.material = new THREE.MeshStandardMaterial({
-            color: 0xfacc15,
+            color: iconColor,
             emissive: isSelected ? 0x1d4ed8 : 0xb45309,
             emissiveIntensity: 0.55,
           });
@@ -1381,13 +1390,23 @@ export function SceneViewport({
         if (cancelled || !posed) return;
         const liveMesh = nodeMapRef.current.get(targetObj.id);
         if (!(liveMesh instanceof THREE.Mesh)) return;
+        // Wait until the real DFF asset has replaced the fallback box before cloning for animation
+        const basePosAttr = liveMesh.geometry.getAttribute("position");
+        if (
+          !(basePosAttr instanceof THREE.BufferAttribute) ||
+          basePosAttr.array.length !== posed.positions.length
+        ) {
+          return;
+        }
         // Clone cached geometry once into an owned geometry so animating one actor never mutates others
         const existingOwned = liveMesh.userData.ownedGeometry;
         const animGeo: THREE.BufferGeometry =
-          existingOwned instanceof THREE.BufferGeometry
+          existingOwned instanceof THREE.BufferGeometry &&
+          existingOwned.getAttribute("position")?.array.length === posed.positions.length
             ? existingOwned
             : liveMesh.geometry.clone();
         if (liveMesh.geometry !== animGeo) {
+          if (existingOwned instanceof THREE.BufferGeometry) existingOwned.dispose();
           liveMesh.geometry = animGeo;
           liveMesh.userData.ownedGeometry = animGeo;
         }

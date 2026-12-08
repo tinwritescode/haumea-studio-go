@@ -1515,6 +1515,14 @@ fn transform_geometry(geom: &DffGeometry, mat: [[f32; 4]; 4], mirror_x: bool) ->
         let len = (tn[0] * tn[0] + tn[1] * tn[1] + tn[2] * tn[2]).sqrt().max(1e-6);
         *n = [tn[0] / len, tn[1] / len, tn[2] / len];
     }
+    if mirror_x {
+        // Flipping X reverses handedness; swap triangle indices (1, 2) to preserve outward winding.
+        for sm in &mut g.submeshes {
+            for tri in sm.indices.as_chunks_mut::<3>().0 {
+                tri.swap(1, 2);
+            }
+        }
+    }
     g
 }
 

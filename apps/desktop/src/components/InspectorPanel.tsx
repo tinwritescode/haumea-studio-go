@@ -8,6 +8,7 @@ import {
   type Vec3,
   argbToHexColor,
   hexToArgb,
+  isElementExplicitlyFloating,
 } from "../domain";
 
 interface InspectorPanelProps {
@@ -281,14 +282,12 @@ export function InspectorPanel({
           <label className="check-row">
             <input
               type="checkbox"
-              checked={
-                selectedObj.extra.allow_floating === "1" ||
-                selectedObj.extra.allow_floating === "true"
-              }
+              checked={isElementExplicitlyFloating(selectedObj)}
               disabled={!tauri}
               onChange={(e) =>
                 onUpdateProperties(selectedObj.id, {
                   allow_floating: e.target.checked ? "1" : "",
+                  grounded: e.target.checked ? "" : "1",
                 })
               }
             />
@@ -420,7 +419,51 @@ export function InspectorPanel({
           </div>
         )}
 
-        {/* Checkpoint / Pickup / GangZone */}
+        {/* Pickup / MapIcon / Checkpoint / GangZone */}
+        {selectedObj.kind === "pickup" && (
+          <label className="field-stack">
+            <span className="muted small">Pickup Type (SA-MP)</span>
+            <input
+              type="number"
+              value={selectedObj.extra.pickup_type ?? "1"}
+              onChange={(e) =>
+                onUpdateProperties(selectedObj.id, { pickup_type: e.target.value })
+              }
+            />
+          </label>
+        )}
+
+        {selectedObj.kind === "mapicon" && (
+          <div className="subpanel">
+            <h3>Map Icon</h3>
+            <label className="field-stack">
+              <span className="muted small">Icon Type (0–63)</span>
+              <input
+                type="number"
+                value={selectedObj.extra.icon_type ?? String(selectedObj.model_id)}
+                onChange={(e) =>
+                  onUpdateProperties(selectedObj.id, {
+                    icon_type: e.target.value,
+                    model: e.target.value,
+                  })
+                }
+              />
+            </label>
+            <div className="kv">
+              <span>Icon Color</span>
+              <input
+                type="color"
+                value={argbToHexColor(hexToArgb(selectedObj.extra.color ?? "#facc15")) ?? "#facc15"}
+                onChange={(e) =>
+                  onUpdateProperties(selectedObj.id, {
+                    color: `0x${hexToArgb(e.target.value).toString(16).toUpperCase().padStart(8, "0")}`,
+                  })
+                }
+              />
+            </div>
+          </div>
+        )}
+
         {selectedObj.kind === "checkpoint" && (
           <label className="field-stack">
             <span className="muted small">Checkpoint Radius</span>
@@ -435,7 +478,7 @@ export function InspectorPanel({
 
         {selectedObj.kind === "gangzone" && (
           <div className="subpanel">
-            <h3>GangZone Bounds</h3>
+            <h3>GangZone Bounds & Color</h3>
             <div className="vec2-grid">
               {(["min_x", "min_y", "max_x", "max_y"] as const).map((k) => (
                 <label key={k} className="field-stack">
@@ -447,6 +490,18 @@ export function InspectorPanel({
                   />
                 </label>
               ))}
+            </div>
+            <div className="kv">
+              <span>Zone Color</span>
+              <input
+                type="color"
+                value={argbToHexColor(hexToArgb(selectedObj.extra.color ?? "#34d399")) ?? "#34d399"}
+                onChange={(e) =>
+                  onUpdateProperties(selectedObj.id, {
+                    color: `0x80${e.target.value.replace(/^#/, "").toUpperCase()}`,
+                  })
+                }
+              />
             </div>
           </div>
         )}

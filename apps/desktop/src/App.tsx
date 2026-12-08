@@ -53,6 +53,7 @@ import {
   type RotationDegrees,
   type SceneSnapshot,
   type Vec3,
+  defaultModelForKind,
 } from "./domain";
 import { type AnimPlaybackState, SceneViewport } from "./viewport/SceneViewport";
 
@@ -84,27 +85,6 @@ const BROWSER_PREVIEW_SCENE: SceneSnapshot = {
   can_redo: false,
   dirty: false,
 };
-
-function defaultModelForKind(kind: ElementKind): number {
-  switch (kind) {
-    case "vehicle":
-      return 411;
-    case "actor":
-      return 105;
-    case "npc":
-      return 280;
-    case "pickup":
-      return 1240;
-    case "checkpoint":
-      return 1317;
-    case "mapicon":
-      return 52;
-    case "label":
-      return 1239;
-    default:
-      return 19353;
-  }
-}
 
 export function App() {
   const tauri = isTauriRuntime();
@@ -292,8 +272,9 @@ export function App() {
         const cam = await setCamera({
           position: [first.position.x + 16, first.position.y - 20, first.position.z + 10],
           target: [first.position.x, first.position.y, first.position.z],
+          bumpRevision: true,
         });
-        setExternalCamera({ ...cam, camera_revision: cam.camera_revision + 1 });
+        setExternalCamera(cam);
       }
       setStatus(
         `Imported ${res.report.objects_imported} elements, ${res.report.materials_imported} materials, ${res.report.removals_imported} removals.`,
@@ -351,6 +332,9 @@ export function App() {
     }
   };
 
+  const objectsRef = useRef<readonly PlacedObject[]>(scene.objects);
+  objectsRef.current = scene.objects;
+
   const handleCommitTransform = useCallback(
     (id: number, position: Vec3, rotation: RotationDegrees) => {
       if (!tauri) {
@@ -360,6 +344,30 @@ export function App() {
             o.id === id ? { ...o, position, rotation, source_degrees: null } : o,
           ),
         }));
+        return;
+      }
+      const existing = objectsRef.current.find((o) => o.id === id);
+      if (existing?.kind === "gangzone") {
+        const minX = Number.parseFloat(existing.extra.min_x ?? "") || existing.position.x - 10;
+        const maxX = Number.parseFloat(existing.extra.max_x ?? "") || existing.position.x + 10;
+        const minY = Number.parseFloat(existing.extra.min_y ?? "") || existing.position.y - 10;
+        const maxY = Number.parseFloat(existing.extra.max_y ?? "") || existing.position.y + 10;
+        const dx = position.x - (minX + maxX) * 0.5;
+        const dy = position.y - (minY + maxY) * 0.5;
+        void updateObjectTransform({ id, position, rotation })
+          .then(() =>
+            updateElementProperties({
+              id,
+              props: {
+                min_x: (minX + dx).toFixed(2),
+                max_x: (maxX + dx).toFixed(2),
+                min_y: (minY + dy).toFixed(2),
+                max_y: (maxY + dy).toFixed(2),
+              },
+            }),
+          )
+          .then(applySceneSnapshot)
+          .catch((err: unknown) => setStatus(`GangZone move error: ${String(err)}`));
         return;
       }
       void updateObjectTransform({ id, position, rotation })
@@ -389,9 +397,10 @@ export function App() {
       const cam = await setCamera({
         position: [x - 12, y - 14, z + 6],
         target: [x, y, z + 1],
+        bumpRevision: true,
       });
       liveCameraTargetRef.current = [x, y, z + 1];
-      setExternalCamera({ ...cam, camera_revision: Date.now() & 0x7fffffff });
+      setExternalCamera(cam);
       setStatus(`Teleported to (${x.toFixed(1)}, ${y.toFixed(1)}, ${z.toFixed(1)})`);
     } catch (err: unknown) {
       setStatus(`Teleport failed: ${String(err)}`);

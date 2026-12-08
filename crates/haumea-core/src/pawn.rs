@@ -1262,9 +1262,14 @@ fn write_element_call(
             let idx = *npc_counter;
             *npc_counter += 1;
             let var = format!("npc_{idx}");
+            let npc_float = if crate::mapcheck::is_explicitly_floating(obj) {
+                " // @float"
+            } else {
+                ""
+            };
             let _ = writeln!(
                 out,
-                "\tnew {var} = NPC_Create(\"{}\");",
+                "\tnew {var} = NPC_Create(\"{}\");{npc_float}",
                 escape_pawn_string(npc_name)
             );
             let _ = writeln!(out, "\tNPC_Spawn({var});");

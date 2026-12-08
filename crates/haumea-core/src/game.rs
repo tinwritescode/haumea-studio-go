@@ -316,6 +316,7 @@ impl GameMount {
     /// assets inside `<workspace>/models/`).
     pub fn mount_workspace_models(&mut self, workspace_dir: &Path) -> usize {
         let models_dir = resolve_case_insensitive(workspace_dir, "models")
+            .or_else(|| resolve_case_insensitive(workspace_dir, "Server/models"))
             .unwrap_or_else(|| workspace_dir.join("models"));
         if models_dir.is_dir() {
             index_loose_txds_in_dir(&models_dir, &mut self.loose_txd_paths);
@@ -328,6 +329,7 @@ impl GameMount {
         // 1. Parse artconfig.txt if present
         for candidate in [
             models_dir.join("artconfig.txt"),
+            workspace_dir.join("Server/artconfig.txt"),
             workspace_dir.join("artconfig.txt"),
         ] {
             if let Ok(text) = read_text_lossy(&candidate) {
@@ -791,17 +793,8 @@ impl GameMount {
                 start.y - inst.position.y,
                 start.z - inst.position.z,
             );
-            // Transform ray into model-local coordinates using transpose of orthonormal basis
-            let local_origin = Vec3::new(
-                rel.x * basis.right.x + rel.y * basis.right.y + rel.z * basis.right.z,
-                rel.x * basis.up.x + rel.y * basis.up.y + rel.z * basis.up.z,
-                rel.x * basis.at.x + rel.y * basis.at.y + rel.z * basis.at.z,
-            );
-            let local_dir = Vec3::new(
-                dir.x * basis.right.x + dir.y * basis.right.y + dir.z * basis.right.z,
-                dir.x * basis.up.x + dir.y * basis.up.y + dir.z * basis.up.z,
-                dir.x * basis.at.x + dir.y * basis.at.y + dir.z * basis.at.z,
-            );
+            let local_origin = basis.world_to_local(rel);
+            let local_dir = basis.world_to_local(dir);
             if let Some(local_hit) = col.raycast_local(local_origin, local_dir, best_t) {
                 best_t = local_hit.t;
                 let world_point = Vec3::new(
@@ -809,12 +802,7 @@ impl GameMount {
                     start.y + dir.y * local_hit.t,
                     start.z + dir.z * local_hit.t,
                 );
-                let ln = local_hit.normal;
-                let world_normal = Vec3::new(
-                    basis.right.x * ln.x + basis.up.x * ln.y + basis.at.x * ln.z,
-                    basis.right.y * ln.x + basis.up.y * ln.y + basis.at.y * ln.z,
-                    basis.right.z * ln.x + basis.up.z * ln.y + basis.at.z * ln.z,
-                );
+                let world_normal = basis.local_to_world(local_hit.normal);
                 best = Some(WorldRayHit {
                     hit: RayHit {
                         t: local_hit.t,

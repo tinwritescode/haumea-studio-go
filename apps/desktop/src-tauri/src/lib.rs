@@ -4,7 +4,7 @@ use haumea_core::game::{
 use haumea_core::ide::ModelDef;
 use haumea_core::ifp::AnimSummary;
 use haumea_core::ipl::{InteriorEntry, IplInstance};
-use haumea_core::mapcheck::{MapCheckReport, run_map_check};
+use haumea_core::mapcheck::{MapCheckReport, run_map_check, snap_z_for_element};
 use haumea_core::math::{RotationDegrees, Vec3};
 use haumea_core::pawn::{PawnImportReport, export_pawn, parse_map_file, parse_pawn};
 use haumea_core::rw::{
@@ -15,7 +15,7 @@ use haumea_core::scene::{
     ElementKind, MapDocument, MaterialOverride, PawnFormat, SceneSnapshot,
 };
 use haumea_ipc::protocol::default_unix_socket_path;
-use haumea_ipc::renderer::render_scene_rgba;
+use haumea_ipc::renderer::{RenderSnapshot, render_snapshot_rgba};
 use haumea_ipc::{
     CameraState, EngineState, EnvironmentState, IpcServerHandle, TransportConfig, ViewSettings,
     start_ipc_server,
@@ -354,6 +354,7 @@ fn set_camera(
     target: [f64; 3],
     fov: Option<f64>,
     viewport: Option<[u32; 2]>,
+    bump_revision: Option<bool>,
     state: State<'_, AppState>,
 ) -> Result<CameraWithRevision, String> {
     let mut guard = state.engine.lock().map_err(|e| e.to_string())?;
@@ -364,6 +365,9 @@ fn set_camera(
     }
     if let Some(vp) = viewport {
         guard.camera.viewport = [vp[0].max(1), vp[1].max(1)];
+    }
+    if bump_revision.unwrap_or(false) {
+        guard.camera_revision = guard.camera_revision.wrapping_add(1);
     }
     Ok(camera_with_rev(&guard))
 }
@@ -430,14 +434,21 @@ async fn capture_wgpu_preview(
 ) -> Result<Response, String> {
     let w = width.unwrap_or(960).clamp(160, 1280);
     let h = height.unwrap_or(540).clamp(90, 720);
-    let engine = Arc::clone(&state.engine);
+    // Snapshot engine inputs under lock and release Mutex<EngineState> BEFORE GPU/software rendering.
+    let (snap, cam, show_col) = {
+        let guard = state.engine.lock().map_err(|e| e.to_string())?;
+        (
+            RenderSnapshot::from_state(&guard),
+            guard.camera.clone(),
+            guard.view.collision,
+        )
+    };
     let bytes = tauri::async_runtime::spawn_blocking(move || {
-        let guard = engine.lock().map_err(|e| e.to_string())?;
-        let rgba = render_scene_rgba(&guard, &guard.camera, w, h, guard.view.collision);
-        Ok::<Vec<u8>, String>(encode_hmtx(w, h, &rgba))
+        let rgba = render_snapshot_rgba(&snap, &cam, w, h, show_col);
+        encode_hmtx(w, h, &rgba)
     })
     .await
-    .map_err(|e| e.to_string())??;
+    .map_err(|e| e.to_string())?;
     Ok(Response::new(bytes))
 }
 
@@ -716,20 +727,19 @@ fn add_element(
     mutate_engine(&state.engine, |guard| {
         if snap.unwrap_or(false)
             && let Some(ref game) = guard.game
-            && let Some((gz, _)) =
-                game.ground_z_at_filtered(position.x, position.y, position.z, guard.document.removals())
+            && let Some(snapped_z) = snap_z_for_element(
+                kind,
+                model_id,
+                None,
+                position.x,
+                position.y,
+                position.z,
+                guard.document.objects(),
+                guard.document.removals(),
+                game,
+            )
         {
-            let offset = match kind {
-                ElementKind::Actor | ElementKind::Npc => 1.0,
-                ElementKind::Label => 1.6,
-                ElementKind::Vehicle => 0.75,
-                ElementKind::Checkpoint | ElementKind::Gangzone => 0.0,
-                _ => game
-                    .get_collision(model_id)
-                    .map(|c| c.ground_offset())
-                    .unwrap_or(0.0),
-            };
-            position.z = gz + offset;
+            position.z = snapped_z;
         }
         guard
             .document
@@ -764,26 +774,21 @@ fn snap_element_to_ground(id: u64, state: State<'_, AppState>) -> Result<SceneWi
         let Some(ref game) = guard.game else {
             return Err("mount GTA SA first to snap to ground".into());
         };
-        let Some((gz, _)) = game.ground_z_at_filtered(
+        let Some(snapped_z) = snap_z_for_element(
+            obj.kind,
+            obj.model_id,
+            Some(obj.id),
             obj.position.x,
             obj.position.y,
             obj.position.z,
+            guard.document.objects(),
             guard.document.removals(),
+            game,
         ) else {
             return Err("no ground collision found below element".into());
         };
-        let offset = match obj.kind {
-            ElementKind::Actor | ElementKind::Npc => 1.0,
-            ElementKind::Vehicle => 0.75,
-            ElementKind::Label => 1.6,
-            ElementKind::Checkpoint | ElementKind::Gangzone => 0.0,
-            _ => game
-                .get_collision(obj.model_id)
-                .map(|c| c.ground_offset())
-                .unwrap_or(0.0),
-        };
         let mut pos = obj.position;
-        pos.z = gz + offset;
+        pos.z = snapped_z;
         guard
             .document
             .update_transform(id, pos, obj.rotation)

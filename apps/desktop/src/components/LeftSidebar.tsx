@@ -163,16 +163,16 @@ export function LeftSidebar({
             <button type="button" disabled={!tauri} onClick={() => onQuickCreate("label")}>
               + 3D Text
             </button>
-            <button type="button" disabled={!tauri} onClick={() => onQuickCreate("actor", 105)}>
+            <button type="button" disabled={!tauri} onClick={() => onQuickCreate("actor")}>
               + Actor
             </button>
-            <button type="button" disabled={!tauri} onClick={() => onQuickCreate("npc", 280)}>
+            <button type="button" disabled={!tauri} onClick={() => onQuickCreate("npc")}>
               + NPC
             </button>
-            <button type="button" disabled={!tauri} onClick={() => onQuickCreate("vehicle", 411)}>
+            <button type="button" disabled={!tauri} onClick={() => onQuickCreate("vehicle")}>
               + Vehicle
             </button>
-            <button type="button" disabled={!tauri} onClick={() => onQuickCreate("pickup", 1240)}>
+            <button type="button" disabled={!tauri} onClick={() => onQuickCreate("pickup")}>
               + Pickup
             </button>
             <button type="button" disabled={!tauri} onClick={() => onQuickCreate("checkpoint")}>
@@ -181,7 +181,7 @@ export function LeftSidebar({
             <button type="button" disabled={!tauri} onClick={() => onQuickCreate("gangzone")}>
               + GangZone
             </button>
-            <button type="button" disabled={!tauri} onClick={() => onQuickCreate("mapicon", 52)}>
+            <button type="button" disabled={!tauri} onClick={() => onQuickCreate("mapicon")}>
               + MapIcon
             </button>
           </div>

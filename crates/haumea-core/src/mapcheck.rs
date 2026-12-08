@@ -101,21 +101,100 @@ pub fn is_ground_exempt(obj: &PlacedObject) -> bool {
     obj.kind == ElementKind::Object && matches!(obj.model_id, 19281..=19284 | 19295..=19298)
 }
 
-/// Returns the expected distance from the element's origin `position.z` down to its ground contact point.
-pub fn element_ground_offset(obj: &PlacedObject, game: &GameMount) -> f64 {
-    match obj.kind {
+/// Returns the expected distance from an element's origin `position.z` down to its ground contact point.
+pub fn kind_ground_offset(kind: ElementKind, model_id: i32, game: &GameMount) -> f64 {
+    match kind {
         ElementKind::Actor | ElementKind::Npc | ElementKind::Class => 1.0,
         ElementKind::Vehicle => game
-            .get_collision(obj.model_id)
+            .get_collision(model_id)
             .map(|c| c.ground_offset())
             .filter(|&o| o > 0.05)
             .unwrap_or(0.75),
-        ElementKind::Checkpoint => 0.0,
+        ElementKind::Label => 1.6,
+        ElementKind::Checkpoint | ElementKind::Gangzone => 0.0,
         _ => game
-            .get_collision(obj.model_id)
+            .get_collision(model_id)
             .map(|c| c.ground_offset())
             .unwrap_or(0.0),
     }
+}
+
+pub fn element_ground_offset(obj: &PlacedObject, game: &GameMount) -> f64 {
+    kind_ground_offset(obj.kind, obj.model_id, game)
+}
+
+/// Finds the highest support surface (world COL or placed object) below `(x, y, ref_z)` and
+/// returns the properly ground-snapped origin Z for `(kind, model_id)`.
+#[allow(clippy::too_many_arguments)]
+pub fn snap_z_for_element(
+    kind: ElementKind,
+    model_id: i32,
+    exclude_id: Option<u64>,
+    x: f64,
+    y: f64,
+    ref_z: f64,
+    all_objects: &[PlacedObject],
+    removals: &[RemovedBuilding],
+    game: &GameMount,
+) -> Option<f64> {
+    let offset = kind_ground_offset(kind, model_id, game);
+    let bottom_z = ref_z - offset;
+    let support_z = find_support_surface_z(x, y, bottom_z, ref_z, exclude_id, all_objects, removals, game)?;
+    Some(support_z + offset)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn find_support_surface_z(
+    x: f64,
+    y: f64,
+    bottom_z: f64,
+    ref_z: f64,
+    exclude_id: Option<u64>,
+    all_objects: &[PlacedObject],
+    removals: &[RemovedBuilding],
+    game: &GameMount,
+) -> Option<f64> {
+    // Probe from up to +1.5m above `bottom_z` so elements buried up to 1.5m inside an upper floor
+    // still detect that floor rather than falling through to terrain beneath.
+    let probe_top = bottom_z + 1.5;
+    let probe_bottom = bottom_z - 120.0;
+    let ray_start = Vec3::new(x, y, probe_top);
+    let ray_end = Vec3::new(x, y, probe_bottom);
+
+    let mut best_support_z: Option<f64> = None;
+
+    if let Some(hit) = game.raycast_world_filtered(ray_start, ray_end, removals, None) {
+        best_support_z = Some(hit.hit.point.z);
+    } else if let Some((gz, _)) = game.ground_z_at_filtered(x, y, ref_z, removals) {
+        best_support_z = Some(gz);
+    }
+
+    // Check other placed objects (tables, custom platforms, floors)
+    let dir = Vec3::new(0.0, 0.0, -1.0);
+    let max_t = probe_top - probe_bottom;
+    for other in all_objects {
+        if Some(other.id) == exclude_id || other.kind != ElementKind::Object {
+            continue;
+        }
+        if (other.position.x - x).abs() > 35.0 || (other.position.y - y).abs() > 35.0 {
+            continue;
+        }
+        let Some(col) = game.get_collision(other.model_id) else {
+            continue;
+        };
+        let basis = rotation_degrees_to_basis(other.rotation);
+        let rel = Vec3::new(
+            ray_start.x - other.position.x,
+            ray_start.y - other.position.y,
+            ray_start.z - other.position.z,
+        );
+        if let Some(hit) = col.raycast_local(basis.world_to_local(rel), basis.world_to_local(dir), max_t) {
+            let hit_z = probe_top - hit.t;
+            best_support_z = Some(best_support_z.map_or(hit_z, |prev| prev.max(hit_z)));
+        }
+    }
+
+    best_support_z
 }
 
 /// Evaluates whether `obj` rests cleanly on GTA world collision or another placed object's surface.
@@ -138,61 +217,16 @@ pub fn evaluate_ground_support(
 
     let offset = element_ground_offset(obj, game);
     let bottom_z = obj.position.z - offset;
-    let probe_top = bottom_z + 0.65;
-    let probe_bottom = bottom_z - 120.0;
-    let ray_start = Vec3::new(obj.position.x, obj.position.y, probe_top);
-    let ray_end = Vec3::new(obj.position.x, obj.position.y, probe_bottom);
-
-    let mut best_support_z: Option<f64> = None;
-
-    // 1. Check removal-filtered GTA world collision directly below
-    if let Some(hit) = game.raycast_world_filtered(ray_start, ray_end, removals, None) {
-        best_support_z = Some(hit.hit.point.z);
-    } else if let Some((gz, _)) =
-        game.ground_z_at_filtered(obj.position.x, obj.position.y, obj.position.z, removals)
-    {
-        best_support_z = Some(gz);
-    }
-
-    // 2. Check other placed objects (e.g. tables, floors, custom platforms) so stacked props pass!
-    let dir = Vec3::new(0.0, 0.0, -1.0);
-    let max_t = probe_top - probe_bottom;
-    for other in all_objects {
-        if other.id == obj.id || other.kind != ElementKind::Object {
-            continue;
-        }
-        // Quick XY proximity reject before local raycast
-        if (other.position.x - obj.position.x).abs() > 35.0
-            || (other.position.y - obj.position.y).abs() > 35.0
-        {
-            continue;
-        }
-        let Some(col) = game.get_collision(other.model_id) else {
-            continue;
-        };
-        let basis = rotation_degrees_to_basis(other.rotation);
-        let rel = Vec3::new(
-            ray_start.x - other.position.x,
-            ray_start.y - other.position.y,
-            ray_start.z - other.position.z,
-        );
-        let local_origin = Vec3::new(
-            rel.x * basis.right.x + rel.y * basis.right.y + rel.z * basis.right.z,
-            rel.x * basis.up.x + rel.y * basis.up.y + rel.z * basis.up.z,
-            rel.x * basis.at.x + rel.y * basis.at.y + rel.z * basis.at.z,
-        );
-        let local_dir = Vec3::new(
-            dir.x * basis.right.x + dir.y * basis.right.y + dir.z * basis.right.z,
-            dir.x * basis.up.x + dir.y * basis.up.y + dir.z * basis.up.z,
-            dir.x * basis.at.x + dir.y * basis.at.y + dir.z * basis.at.z,
-        );
-        if let Some(hit) = col.raycast_local(local_origin, local_dir, max_t) {
-            let hit_z = probe_top - hit.t;
-            best_support_z = Some(best_support_z.map_or(hit_z, |prev| prev.max(hit_z)));
-        }
-    }
-
-    let Some(support_z) = best_support_z else {
+    let Some(support_z) = find_support_surface_z(
+        obj.position.x,
+        obj.position.y,
+        bottom_z,
+        obj.position.z,
+        Some(obj.id),
+        all_objects,
+        removals,
+        game,
+    ) else {
         return GroundSupportEval {
             status: GroundStatus::NoGroundBelow,
             clearance: 0.0,

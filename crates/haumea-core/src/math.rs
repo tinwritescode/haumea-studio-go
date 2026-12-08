@@ -77,6 +77,26 @@ pub struct Basis3 {
     pub at: Vec3,
 }
 
+impl Basis3 {
+    /// Transforms a world-space vector into basis-local coordinates (transpose of orthonormal basis).
+    pub fn world_to_local(self, v: Vec3) -> Vec3 {
+        Vec3::new(
+            v.x * self.right.x + v.y * self.right.y + v.z * self.right.z,
+            v.x * self.up.x + v.y * self.up.y + v.z * self.up.z,
+            v.x * self.at.x + v.y * self.at.y + v.z * self.at.z,
+        )
+    }
+
+    /// Transforms a basis-local vector into world-space coordinates.
+    pub fn local_to_world(self, v: Vec3) -> Vec3 {
+        Vec3::new(
+            self.right.x * v.x + self.up.x * v.y + self.at.x * v.z,
+            self.right.y * v.x + self.up.y * v.y + self.at.y * v.z,
+            self.right.z * v.x + self.up.z * v.y + self.at.z * v.z,
+        )
+    }
+}
+
 /// Builds the rotation basis matching `MakeObjectRotationDegrees` (`haumea.cpp:1240-1252`).
 pub fn rotation_degrees_to_basis(deg: RotationDegrees) -> Basis3 {
     let (sx, cx) = deg.x.to_radians().sin_cos();

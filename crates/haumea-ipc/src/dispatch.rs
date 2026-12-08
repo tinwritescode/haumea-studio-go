@@ -5,7 +5,9 @@ use crate::protocol::{
 use crate::renderer::{is_gpu_renderer_active, render_asset_preview_rgba, render_scene_rgba};
 use crate::state::EngineState;
 use haumea_core::game::{GameMount, read_text_lossy};
-use haumea_core::mapcheck::{GroundStatus, evaluate_ground_support, run_map_check};
+use haumea_core::mapcheck::{
+    GroundStatus, evaluate_ground_support, run_map_check, snap_z_for_element,
+};
 use haumea_core::math::{RotationDegrees, Vec3, rotation_degrees_to_basis};
 use haumea_core::pawn::{export_pawn, parse_map_file, parse_pawn};
 use haumea_core::scene::{
@@ -292,18 +294,34 @@ fn resolve_model_arg(state: &EngineState, raw: &str, default_model: i32) -> i32 
         .unwrap_or(default_model)
 }
 
-fn resolve_ground_z(state: &EngineState, model_id: i32, x: f64, y: f64, z: f64, snap: bool) -> (f64, bool) {
+#[allow(clippy::too_many_arguments)]
+fn resolve_ground_z(
+    state: &EngineState,
+    kind: ElementKind,
+    model_id: i32,
+    exclude_id: Option<u64>,
+    x: f64,
+    y: f64,
+    z: f64,
+    snap: bool,
+) -> (f64, bool) {
     if !snap {
         return (z, false);
     }
     if let Some(game) = &state.game
-        && let Some((gz, _)) = game.ground_z_at_filtered(x, y, z, state.document.removals())
+        && let Some(snapped) = snap_z_for_element(
+            kind,
+            model_id,
+            exclude_id,
+            x,
+            y,
+            z,
+            state.document.objects(),
+            state.document.removals(),
+            game,
+        )
     {
-        let offset = game
-            .get_collision(model_id)
-            .map(|c| c.ground_offset())
-            .unwrap_or(0.0);
-        return (gz + offset, true);
+        return (snapped, true);
     }
     (z, false)
 }
@@ -1097,7 +1115,7 @@ pub fn handle_command(
             let z_in = parse_f64_arg(fields, 3, 0.0);
             let heading = parse_f64_arg(fields, 4, 0.0);
             let snap = parse_bool_flag(fields[5]);
-            let (z, _) = resolve_ground_z(state, model_id, x, y, z_in, snap);
+            let (z, _) = resolve_ground_z(state, ElementKind::Object, model_id, None, x, y, z_in, snap);
             let placed = state.document.add_object(
                 model_id,
                 Vec3::new(x, y, z),
@@ -1146,7 +1164,7 @@ pub fn handle_command(
             let z_in = parse_f64_arg(fields, 4, 0.0);
             let heading = parse_f64_arg(fields, 5, 0.0);
             let snap = parse_bool_flag(fields[6]);
-            let (z, _) = resolve_ground_z(state, model_id, x, y, z_in, snap);
+            let (z, _) = resolve_ground_z(state, kind, model_id, None, x, y, z_in, snap);
             let props = parse_kv(fields.get(7..).unwrap_or(&[]));
             let placed = state.document.add_element(
                 kind,
@@ -1184,7 +1202,7 @@ pub fn handle_command(
                 let z_in = cols[3].parse::<f64>().unwrap_or(0.0);
                 let heading = cols[4].parse::<f64>().unwrap_or(0.0);
                 let snap = parse_bool_flag(cols[5]);
-                let (z, _) = resolve_ground_z(state, model_id, x, y, z_in, snap);
+                let (z, _) = resolve_ground_z(state, ElementKind::Object, model_id, None, x, y, z_in, snap);
                 let placed = state.document.add_object(
                     model_id,
                     Vec3::new(x, y, z),
@@ -1216,7 +1234,16 @@ pub fn handle_command(
             let z_in = parse_f64_arg(fields, 3, existing.position.z);
             let heading = parse_f64_arg(fields, 4, existing.rotation.z);
             let snap = fields.get(5).is_some_and(|s| parse_bool_flag(s));
-            let (z, _) = resolve_ground_z(state, existing.model_id, x, y, z_in, snap);
+            let (z, _) = resolve_ground_z(
+                state,
+                existing.kind,
+                existing.model_id,
+                Some(existing.id),
+                x,
+                y,
+                z_in,
+                snap,
+            );
             match state.document.update_transform(
                 id,
                 Vec3::new(x, y, z),
@@ -2322,7 +2349,7 @@ pub fn handle_command(
             let z_in = parse_f64_arg(fields, 3, 0.0);
             let heading = parse_f64_arg(fields, 4, 0.0);
             let snap = fields.get(5).is_some_and(|s| parse_bool_flag(s));
-            let (z, snap_resolved) = resolve_ground_z(state, model_id, x, y, z_in, snap);
+            let (z, snap_resolved) = resolve_ground_z(state, ElementKind::Object, model_id, None, x, y, z_in, snap);
             ok_envelope(
                 state,
                 req_id,
@@ -2350,7 +2377,16 @@ pub fn handle_command(
                 return err_envelope(state, req_id, format!("instance not found: {id}"));
             };
             let (new_z, _) =
-                resolve_ground_z(state, obj.model_id, obj.position.x, obj.position.y, obj.position.z, true);
+                resolve_ground_z(
+                    state,
+                    obj.kind,
+                    obj.model_id,
+                    Some(obj.id),
+                    obj.position.x,
+                    obj.position.y,
+                    obj.position.z,
+                    true,
+                );
             let new_pos = Vec3::new(obj.position.x, obj.position.y, new_z);
             let _ = state.document.update_transform(id, new_pos, obj.rotation);
             state.bump_scene();
@@ -2599,10 +2635,21 @@ pub fn handle_command(
             let kv = parse_kv(fields.get(1..).unwrap_or(&[]));
             if op == "set_workspace" {
                 state.workspace_dir = kv.get("directory").cloned().filter(|s| !s.is_empty());
+                if let (Some(ws), Some(existing_game)) =
+                    (state.workspace_dir.as_deref(), state.game.as_ref())
+                    && let Ok(mut remounted) = GameMount::open(existing_game.game_dir())
+                {
+                    remounted.mount_workspace_models(Path::new(ws));
+                    state.game = Some(Arc::new(remounted));
+                    state.bump_scene();
+                }
             } else if op == "set_game"
                 && let Some(dir) = kv.get("directory")
-                && let Ok(mount) = GameMount::open(dir)
+                && let Ok(mut mount) = GameMount::open(dir)
             {
+                if let Some(ref ws) = state.workspace_dir {
+                    mount.mount_workspace_models(Path::new(ws));
+                }
                 state.game = Some(Arc::new(mount));
                 state.bump_scene();
             }
@@ -2911,24 +2958,26 @@ fn raycast_screen_grid(state: &EngineState, cols: i32, rows: i32) -> Vec<Value> 
                 }));
             }
 
-            // Check placed objects against their COL mesh (or AABB fallback)
+            // Check solid mesh-backed placed elements against their COL mesh (or AABB fallback)
             for obj in state.document.objects() {
+                if !matches!(
+                    obj.kind,
+                    ElementKind::Object
+                        | ElementKind::Vehicle
+                        | ElementKind::Actor
+                        | ElementKind::Npc
+                        | ElementKind::Pickup
+                ) {
+                    continue;
+                }
                 let basis = rotation_degrees_to_basis(obj.rotation);
                 let rel = Vec3::new(
                     origin.x - obj.position.x,
                     origin.y - obj.position.y,
                     origin.z - obj.position.z,
                 );
-                let local_origin = Vec3::new(
-                    rel.x * basis.right.x + rel.y * basis.right.y + rel.z * basis.right.z,
-                    rel.x * basis.up.x + rel.y * basis.up.y + rel.z * basis.up.z,
-                    rel.x * basis.at.x + rel.y * basis.at.y + rel.z * basis.at.z,
-                );
-                let local_dir = Vec3::new(
-                    dir.x * basis.right.x + dir.y * basis.right.y + dir.z * basis.right.z,
-                    dir.x * basis.up.x + dir.y * basis.up.y + dir.z * basis.up.z,
-                    dir.x * basis.at.x + dir.y * basis.at.y + dir.z * basis.at.z,
-                );
+                let local_origin = basis.world_to_local(rel);
+                let local_dir = basis.world_to_local(dir);
 
                 let hit_res = if let Some(col) =
                     state.game.as_ref().and_then(|g| g.get_collision(obj.model_id))
@@ -2948,11 +2997,7 @@ fn raycast_screen_grid(state: &EngineState, cols: i32, rows: i32) -> Vec<Value> 
                         origin.y + dir.y * t,
                         origin.z + dir.z * t,
                     );
-                    let wn = Vec3::new(
-                        basis.right.x * ln.x + basis.up.x * ln.y + basis.at.x * ln.z,
-                        basis.right.y * ln.x + basis.up.y * ln.y + basis.at.y * ln.z,
-                        basis.right.z * ln.x + basis.up.z * ln.y + basis.at.z * ln.z,
-                    );
+                    let wn = basis.local_to_world(ln);
                     best_sample = Some(json!({
                         "hit": true,
                         "pixel": [px, py],

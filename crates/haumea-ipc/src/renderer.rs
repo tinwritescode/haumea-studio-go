@@ -610,44 +610,29 @@ impl GpuContext {
             rpass.set_bind_group(0, &uniform_bg, &[]);
             rpass.draw(0..3, 0..1);
 
-            // 2. Opaque & alpha-tested geometry
-            rpass.set_pipeline(&self.opaque_pipeline);
-            rpass.set_bind_group(0, &uniform_bg, &[]);
-            for (vbuf, count, key, translucent) in &gpu_batches {
-                if *translucent {
-                    continue;
+            // 2. Opaque & alpha-tested geometry, then 3. Translucent elements
+            for (pipeline, want_translucent) in [
+                (&self.opaque_pipeline, false),
+                (&self.translucent_pipeline, true),
+            ] {
+                rpass.set_pipeline(pipeline);
+                rpass.set_bind_group(0, &uniform_bg, &[]);
+                for (vbuf, count, key, translucent) in &gpu_batches {
+                    if *translucent != want_translucent {
+                        continue;
+                    }
+                    let bg = match key {
+                        TextureKey::White => &self.white_bg,
+                        TextureKey::Game { txd, name } => self
+                            .tex_bgs
+                            .get(&(txd.to_ascii_lowercase(), name.to_ascii_lowercase()))
+                            .unwrap_or(&self.white_bg),
+                        TextureKey::Inline(id) => inline_bgs.get(id).unwrap_or(&self.white_bg),
+                    };
+                    rpass.set_bind_group(1, bg, &[]);
+                    rpass.set_vertex_buffer(0, vbuf.slice(..));
+                    rpass.draw(0..*count, 0..1);
                 }
-                let bg = match key {
-                    TextureKey::White => &self.white_bg,
-                    TextureKey::Game { txd, name } => self
-                        .tex_bgs
-                        .get(&(txd.to_ascii_lowercase(), name.to_ascii_lowercase()))
-                        .unwrap_or(&self.white_bg),
-                    TextureKey::Inline(id) => inline_bgs.get(id).unwrap_or(&self.white_bg),
-                };
-                rpass.set_bind_group(1, bg, &[]);
-                rpass.set_vertex_buffer(0, vbuf.slice(..));
-                rpass.draw(0..*count, 0..1);
-            }
-
-            // 3. Translucent elements (3D Labels, Checkpoints, GangZones, Collision Overlay)
-            rpass.set_pipeline(&self.translucent_pipeline);
-            rpass.set_bind_group(0, &uniform_bg, &[]);
-            for (vbuf, count, key, translucent) in &gpu_batches {
-                if !*translucent {
-                    continue;
-                }
-                let bg = match key {
-                    TextureKey::White => &self.white_bg,
-                    TextureKey::Game { txd, name } => self
-                        .tex_bgs
-                        .get(&(txd.to_ascii_lowercase(), name.to_ascii_lowercase()))
-                        .unwrap_or(&self.white_bg),
-                    TextureKey::Inline(id) => inline_bgs.get(id).unwrap_or(&self.white_bg),
-                };
-                rpass.set_bind_group(1, bg, &[]);
-                rpass.set_vertex_buffer(0, vbuf.slice(..));
-                rpass.draw(0..*count, 0..1);
             }
         }
 
@@ -792,10 +777,44 @@ pub fn is_gpu_renderer_active() -> bool {
         .unwrap_or(false)
 }
 
+/// Immutable snapshot of scene render inputs so callers (like Tauri commands) can drop
+/// `Mutex<EngineState>` before invoking GPU or software rendering.
+pub struct RenderSnapshot {
+    pub game: Option<Arc<GameMount>>,
+    pub objects: Vec<PlacedObject>,
+    pub removals: Vec<haumea_core::scene::RemovedBuilding>,
+    pub environment: EnvironmentState,
+    pub view: crate::state::ViewSettings,
+}
+
+impl RenderSnapshot {
+    pub fn from_state(state: &EngineState) -> Self {
+        Self {
+            game: state.game.clone(),
+            objects: state.document.objects().to_vec(),
+            removals: state.document.removals().to_vec(),
+            environment: state.environment.clone(),
+            view: state.view.clone(),
+        }
+    }
+}
+
 /// Renders the live GTA SA world + placed objects/vehicles/actors/NPCs/3D labels/markers using
 /// real RenderWare DFF meshes & TXD textures via hardware `wgpu` (with textured software fallback).
 pub fn render_scene_rgba(
     state: &EngineState,
+    cam: &CameraState,
+    width: u32,
+    height: u32,
+    show_collision: bool,
+) -> Vec<u8> {
+    let snap = RenderSnapshot::from_state(state);
+    render_snapshot_rgba(&snap, cam, width, height, show_collision)
+}
+
+/// Renders a previously captured `RenderSnapshot` without holding `Mutex<EngineState>`.
+pub fn render_snapshot_rgba(
+    snap: &RenderSnapshot,
     cam: &CameraState,
     width: u32,
     height: u32,
@@ -807,18 +826,18 @@ pub fn render_scene_rgba(
     let Ok(mut guard) = global_renderer().lock() else {
         return vec![0u8; (w * h * 4) as usize];
     };
-    if let Some(ref game) = state.game {
+    if let Some(ref game) = snap.game {
         guard.cache.sync_game(game);
     }
 
-    let pack = build_scene_geometry(state, cam, show_collision, &mut guard.cache);
-    let uniforms = build_uniforms(cam, &state.environment, w, h, false);
+    let pack = build_scene_geometry(snap, cam, show_collision, &mut guard.cache);
+    let uniforms = build_uniforms(cam, &snap.environment, w, h, false);
 
     let RendererSingleton { gpu, cache } = &mut *guard;
     if let Some(gpu_ctx) = gpu.as_mut() {
-        gpu_ctx.render(w, h, &uniforms, &pack, state.game.as_deref(), cache)
+        gpu_ctx.render(w, h, &uniforms, &pack, snap.game.as_deref(), cache)
     } else {
-        render_software_textured(w, h, &uniforms, &pack, state.game.as_deref(), cache)
+        render_software_textured(w, h, &uniforms, &pack, snap.game.as_deref(), cache)
     }
 }
 
@@ -962,7 +981,7 @@ pub fn render_asset_preview_rgba(
 }
 
 fn build_scene_geometry(
-    state: &EngineState,
+    snap: &RenderSnapshot,
     cam: &CameraState,
     show_collision: bool,
     cache: &mut AssetCache,
@@ -974,17 +993,17 @@ fn build_scene_geometry(
     let focus = cam.target;
     let cam_pos = cam.position;
     let (_, cam_right, cam_up) = cam.basis();
-    let removals = state.document.removals();
+    let removals = &snap.removals;
 
     // 1. Nearby GTA SA world buildings & terrain (real DFF + TXD, skipping RemoveBuildingForPlayer)
-    if let Some(ref game) = state.game {
+    if let Some(ref game) = snap.game {
         let query_x = (focus[0] + cam_pos[0]) * 0.5;
         let query_y = (focus[1] + cam_pos[1]) * 0.5;
         let mut nearby: Vec<_> = game
             .world_instances_in_radius(query_x, query_y, 175.0)
             .into_iter()
             .filter(|(_, inst)| {
-                (inst.interior == state.view.interior || state.view.all_interiors)
+                (inst.interior == snap.view.interior || snap.view.all_interiors)
                     && !game.is_lod_instance(inst)
                     && !is_world_instance_removed(inst, removals)
             })
@@ -1049,7 +1068,7 @@ fn build_scene_geometry(
     }
 
     // 2. Placed map elements (objects, vehicles, actors, NPCs, pickups, 3D labels, checkpoints, gangzones, map icons)
-    for obj in state.document.objects() {
+    for obj in &snap.objects {
         let basis = rotation_degrees_to_basis(obj.rotation);
         let pos = obj.position;
 
@@ -1182,7 +1201,7 @@ fn build_scene_geometry(
 
         // Mesh-backed elements: Object, Vehicle, Actor, Npc, Pickup
         let mut rendered_mesh = false;
-        if let Some(ref game) = state.game
+        if let Some(ref game) = snap.game
             && let Some(dff) = cache.get_model(game, obj.model_id)
         {
             let anim_lib = obj.extra.get("anim_lib").map(String::as_str);
@@ -1219,12 +1238,12 @@ fn build_scene_geometry(
         }
 
         if !rendered_mesh {
-            let (min, max, color) = fallback_box_for_element(obj, state.game.as_deref());
+            let (min, max, color) = fallback_box_for_element(obj, snap.game.as_deref());
             append_box(&mut batches_map, pos, basis, min, max, color, false, false);
         }
 
         if show_collision
-            && let Some(ref game) = state.game
+            && let Some(ref game) = snap.game
             && let Some(col) = game.get_collision(obj.model_id)
         {
             append_col_mesh(

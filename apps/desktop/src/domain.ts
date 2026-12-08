@@ -543,6 +543,54 @@ export function hexToArgb(hex: string): number {
   return rgb >>> 0;
 }
 
+/** Returns the default GTA SA / SA-MP model ID for each element kind (exhaustive). */
+export function defaultModelForKind(kind: ElementKind): number {
+  switch (kind) {
+    case "object":
+      return 19353;
+    case "vehicle":
+      return 411;
+    case "actor":
+      return 105;
+    case "npc":
+      return 280;
+    case "pickup":
+      return 1240;
+    case "checkpoint":
+      return 1317;
+    case "mapicon":
+      return 52;
+    case "label":
+      return 1239;
+    case "pathpoint":
+      return 1318;
+    case "sound":
+      return 2232;
+    case "class":
+      return 0;
+    case "gangzone":
+    case "area":
+      return 0;
+    default: {
+      const _exhaustive: never = kind;
+      return _exhaustive;
+    }
+  }
+}
+
+/** Matches Rust `haumea_core::mapcheck::is_explicitly_floating`. */
+export function isElementExplicitlyFloating(obj: PlacedObject): boolean {
+  const af = obj.extra.allow_floating?.trim().toLowerCase();
+  if (af === "1" || af === "true" || af === "yes" || af === "on") {
+    return true;
+  }
+  const gr = obj.extra.grounded?.trim().toLowerCase();
+  if (gr === "0" || gr === "false" || gr === "no" || gr === "off") {
+    return true;
+  }
+  return false;
+}
+
 export interface SampTextSegment {
   text: string;
   color: string;

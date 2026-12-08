@@ -81,6 +81,7 @@ export async function setCamera(params: {
   target: [number, number, number];
   fov?: number;
   viewport?: [number, number];
+  bumpRevision?: boolean;
 }): Promise<CameraState> {
   return invokeParsed("set_camera", params, CameraStateSchema);
 }
