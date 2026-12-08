@@ -1,16 +1,12 @@
-use crate::png::{
-    RenderTriangle, push_box_triangles, render_3d_perspective_rgba, render_scene_preview_rgba,
-    write_rgba_png,
-};
+use crate::png::write_rgba_png;
 use crate::protocol::{
     MAX_REQUEST_BYTES, MAX_RESPONSE_BYTES, PROTOCOL_VERSION, decode_agent_text,
 };
+use crate::renderer::{is_gpu_renderer_active, render_asset_preview_rgba, render_scene_rgba};
 use crate::state::EngineState;
 use haumea_core::game::{GameMount, read_text_lossy};
-use haumea_core::mapcheck::run_map_check;
-use haumea_core::math::{
-    Basis3, RotationDegrees, Vec3, rotation_degrees_to_basis, rw_quat_to_basis,
-};
+use haumea_core::mapcheck::{GroundStatus, evaluate_ground_support, run_map_check};
+use haumea_core::math::{RotationDegrees, Vec3, rotation_degrees_to_basis};
 use haumea_core::pawn::{export_pawn, parse_map_file, parse_pawn};
 use haumea_core::scene::{
     ElementKind, MAX_MATERIAL_SLOTS, MapDocument, MaterialOverride, PawnFormat, PlacedObject,
@@ -301,7 +297,7 @@ fn resolve_ground_z(state: &EngineState, model_id: i32, x: f64, y: f64, z: f64, 
         return (z, false);
     }
     if let Some(game) = &state.game
-        && let Some((gz, _)) = game.ground_z_at(x, y, z)
+        && let Some((gz, _)) = game.ground_z_at_filtered(x, y, z, state.document.removals())
     {
         let offset = game
             .get_collision(model_id)
@@ -1044,34 +1040,13 @@ pub fn handle_command(
                 state.camera.clone()
             };
 
-            let tris = collect_capture_triangles(state, capture_cam.target);
-            let cap_w = 640u32;
-            let cap_h = 360u32;
-            let rgba = if tris.is_empty() {
-                let points: Vec<(f64, f64, [u8; 4])> = state
-                    .document
-                    .objects()
+            let cap_w = 960u32;
+            let cap_h = 540u32;
+            let show_collision = state.view.collision
+                || fields
                     .iter()
-                    .map(|o| (o.position.x, o.position.y, [79, 182, 255, 255]))
-                    .collect();
-                render_scene_preview_rgba(
-                    cap_w,
-                    cap_h,
-                    &points,
-                    (capture_cam.target[0], capture_cam.target[1]),
-                    80.0,
-                )
-            } else {
-                render_3d_perspective_rgba(
-                    cap_w,
-                    cap_h,
-                    capture_cam.position,
-                    capture_cam.target,
-                    capture_cam.up,
-                    capture_cam.fov,
-                    &tris,
-                )
-            };
+                    .any(|f| f.eq_ignore_ascii_case("collision=1") || f.eq_ignore_ascii_case("show_collision=1"));
+            let rgba = render_scene_rgba(state, &capture_cam, cap_w, cap_h, show_collision);
             if let Err(e) = write_rgba_png(Path::new(&png_path), cap_w, cap_h, &rgba) {
                 return err_envelope(state, req_id, format!("failed to write capture PNG: {e}"));
             }
@@ -1083,6 +1058,9 @@ pub fn handle_command(
                 obj_body(json!({
                     "path": png_path,
                     "label": label,
+                    "width": cap_w,
+                    "height": cap_h,
+                    "renderer": if is_gpu_renderer_active() { "wgpu" } else { "software_textured" },
                     "actual_pose": {
                         "position": capture_cam.position,
                         "target": capture_cam.target,
@@ -1102,17 +1080,7 @@ pub fn handle_command(
         "screen_grid" => {
             let cols = parse_i32_arg(fields, 0, 4).clamp(2, 64);
             let rows = parse_i32_arg(fields, 1, 4).clamp(2, 48);
-            let mut samples = Vec::new();
-            for r in 0..rows {
-                for c in 0..cols {
-                    let px = (c as f64 + 0.5) / cols as f64 * state.camera.viewport[0] as f64;
-                    let py = (r as f64 + 0.5) / rows as f64 * state.camera.viewport[1] as f64;
-                    samples.push(json!({
-                        "hit": false,
-                        "pixel": [px, py],
-                    }));
-                }
-            }
+            let samples = raycast_screen_grid(state, cols, rows);
             ok_envelope(state, req_id, obj_body(json!({ "samples": samples })))
         }
 
@@ -1824,8 +1792,34 @@ pub fn handle_command(
 
         "validate" => {
             let mut exact_duplicates = Vec::new();
+            let mut support_issues = Vec::new();
             let objs = state.document.objects();
+            let removals = state.document.removals();
             for i in 0..objs.len() {
+                if let Some(ref game) = state.game {
+                    let eval = evaluate_ground_support(&objs[i], objs, removals, game);
+                    if matches!(
+                        eval.status,
+                        GroundStatus::Floating | GroundStatus::Buried | GroundStatus::NoGroundBelow
+                    ) {
+                        support_issues.push(json!({
+                            "instance_id": objs[i].id,
+                            "model_id": objs[i].model_id,
+                            "kind": objs[i].kind.as_str(),
+                            "issue": match eval.status {
+                                GroundStatus::Floating => "floating",
+                                GroundStatus::Buried => "embedded",
+                                GroundStatus::NoGroundBelow => "no_ground_below",
+                                _ => "ok",
+                            },
+                            "clearance": eval.clearance,
+                            "support_z": eval.support_z,
+                            "suggested_z": eval.suggested_z,
+                            "allow_floating": false,
+                            "hint": "snap to ground or set properties.allow_floating='1' if intentional",
+                        }));
+                    }
+                }
                 for j in (i + 1)..objs.len() {
                     let a = &objs[i];
                     let b = &objs[j];
@@ -1842,14 +1836,14 @@ pub fn handle_command(
                     }
                 }
             }
-            let valid = exact_duplicates.is_empty();
+            let valid = exact_duplicates.is_empty() && support_issues.is_empty();
             ok_envelope(
                 state,
                 req_id,
                 obj_body(json!({
                     "valid": valid,
                     "instance_count": objs.len(),
-                    "support_issues": [],
+                    "support_issues": support_issues,
                     "building_overlaps": [],
                     "exact_duplicates": exact_duplicates,
                     "prop_overlaps": [],
@@ -1864,9 +1858,9 @@ pub fn handle_command(
             let offset = parse_i32_arg(fields, 3, 0).max(0) as usize;
             let limit = parse_i32_arg(fields, 4, 64).clamp(1, 256) as usize;
             let r2 = r * r;
-            let all: Vec<Value> = state
-                .document
-                .objects()
+            let objs = state.document.objects();
+            let removals = state.document.removals();
+            let all: Vec<(bool, Value)> = objs
                 .iter()
                 .filter(|o| {
                     let dx = o.position.x - cx;
@@ -1874,21 +1868,52 @@ pub fn handle_command(
                     dx * dx + dy * dy <= r2
                 })
                 .map(|o| {
-                    json!({
-                        "instance_id": o.id,
-                        "valid": true,
-                        "floating": false,
-                        "embedded": false,
-                        "unsupported_slope": false,
-                        "min_clearance": 0.0,
-                        "max_clearance": 0.0,
-                        "support_relief": 0.0,
-                    })
+                    if let Some(ref game) = state.game {
+                        let eval = evaluate_ground_support(o, objs, removals, game);
+                        let floating = matches!(
+                            eval.status,
+                            GroundStatus::Floating | GroundStatus::NoGroundBelow
+                        );
+                        let embedded = eval.status == GroundStatus::Buried;
+                        let item_valid = !floating && !embedded;
+                        (
+                            item_valid,
+                            json!({
+                                "instance_id": o.id,
+                                "valid": item_valid,
+                                "floating": floating,
+                                "embedded": embedded,
+                                "allow_floating": eval.explicitly_floating,
+                                "unsupported_slope": false,
+                                "min_clearance": eval.clearance,
+                                "max_clearance": eval.clearance,
+                                "suggested_z": eval.suggested_z,
+                                "support_relief": 0.0,
+                            }),
+                        )
+                    } else {
+                        (
+                            true,
+                            json!({
+                                "instance_id": o.id,
+                                "valid": true,
+                                "floating": false,
+                                "embedded": false,
+                                "allow_floating": false,
+                                "unsupported_slope": false,
+                                "min_clearance": 0.0,
+                                "max_clearance": 0.0,
+                                "support_relief": 0.0,
+                            }),
+                        )
+                    }
                 })
                 .collect();
             let total = all.len();
-            let items: Vec<Value> = all.into_iter().skip(offset).take(limit).collect();
-            let returned = items.len();
+            let page_slice: Vec<(bool, Value)> = all.into_iter().skip(offset).take(limit).collect();
+            let returned = page_slice.len();
+            let issue_count = page_slice.iter().filter(|(ok, _)| !*ok).count();
+            let items: Vec<Value> = page_slice.into_iter().map(|(_, v)| v).collect();
             let next_offset = if offset + returned < total {
                 Some(offset + returned)
             } else {
@@ -1899,7 +1924,7 @@ pub fn handle_command(
                 req_id,
                 obj_body(json!({
                     "items": items,
-                    "issue_count_in_page": 0,
+                    "issue_count_in_page": issue_count,
                     "page": {
                         "offset": offset,
                         "limit": limit,
@@ -2026,13 +2051,7 @@ pub fn handle_command(
             let angle = parse_f64_arg(fields, 2, std::f64::consts::FRAC_PI_4);
             let size = parse_i32_arg(fields, 3, 256).clamp(64, 1024) as u32;
             let model_id = resolve_model_arg(state, query, 0);
-            let rgba = render_scene_preview_rgba(
-                size,
-                size,
-                &[(0.0, 0.0, [96, 200, 255, 255])],
-                (0.0, 0.0),
-                12.0,
-            );
+            let rgba = render_asset_preview_rgba(state.game.as_deref(), model_id, angle, size);
             if let Err(e) = write_rgba_png(Path::new(&png_path), size, size, &rgba) {
                 return err_envelope(state, req_id, format!("failed to write preview PNG: {e}"));
             }
@@ -2043,6 +2062,7 @@ pub fn handle_command(
                     "path": png_path,
                     "model_id": model_id,
                     "angle_radians": angle,
+                    "renderer": if is_gpu_renderer_active() { "wgpu" } else { "software_textured" },
                 })),
             )
         }
@@ -2828,161 +2848,173 @@ fn parse_vec3_csv(s: &str) -> Option<Vec3> {
     }
 }
 
-fn transform_by_basis(pos: Vec3, b: Basis3, p: [f64; 3]) -> [f64; 3] {
-    [
-        pos.x + b.right.x * p[0] + b.up.x * p[1] + b.at.x * p[2],
-        pos.y + b.right.y * p[0] + b.up.y * p[1] + b.at.y * p[2],
-        pos.z + b.right.z * p[0] + b.up.z * p[1] + b.at.z * p[2],
-    ]
-}
+/// Unprojects a `cols x rows` screen grid through `state.camera` and raycasts against both
+/// removal-filtered native GTA world COL meshes and placed map elements.
+fn raycast_screen_grid(state: &EngineState, cols: i32, rows: i32) -> Vec<Value> {
+    let vp_w = state.camera.viewport[0].max(1) as f64;
+    let vp_h = state.camera.viewport[1].max(1) as f64;
+    let aspect = vp_w / vp_h;
+    let half_tan_y = (state.camera.fov.clamp(20.0, 130.0).to_radians() * 0.5).tan();
+    let half_tan_x = half_tan_y * aspect;
+    let (fwd, right, up) = state.camera.basis();
+    let origin = Vec3::new(
+        state.camera.position[0],
+        state.camera.position[1],
+        state.camera.position[2],
+    );
+    let max_dist = 450.0;
+    let interior_filter = (!state.view.all_interiors).then_some(state.view.interior);
 
-fn color_for_placed_object(obj: &PlacedObject) -> [u8; 3] {
-    match obj.kind {
-        ElementKind::Vehicle => [52, 211, 153],
-        ElementKind::Actor | ElementKind::Npc => [244, 63, 94],
-        ElementKind::Pickup => [250, 204, 21],
-        ElementKind::Label => [192, 132, 252],
-        ElementKind::Mapicon | ElementKind::Checkpoint => [56, 189, 248],
-        _ => match obj.group.as_deref() {
-            Some("StorageLockers") => [251, 146, 60],
-            Some("Reception") => [56, 189, 248],
-            Some("Courtyard") => [74, 222, 128],
-            Some("ParkingBay") => [45, 212, 191],
-            Some("Entrance") => [96, 165, 250],
-            Some("Lighting") => [250, 204, 21],
-            Some("SouthRooms") => [192, 132, 252],
-            _ => [79, 182, 255],
-        },
-    }
-}
+    let mut samples = Vec::with_capacity((cols * rows) as usize);
+    for r in 0..rows {
+        for c in 0..cols {
+            let u = (c as f64 + 0.5) / cols as f64;
+            let v = (r as f64 + 0.5) / rows as f64;
+            let px = u * vp_w;
+            let py = v * vp_h;
+            let ndc_x = u * 2.0 - 1.0;
+            let ndc_y = 1.0 - v * 2.0;
 
-fn collect_capture_triangles(state: &EngineState, center: [f64; 3]) -> Vec<RenderTriangle> {
-    let mut tris = Vec::with_capacity(4096);
+            let dx = fwd[0] + right[0] * (ndc_x * half_tan_x) + up[0] * (ndc_y * half_tan_y);
+            let dy = fwd[1] + right[1] * (ndc_x * half_tan_x) + up[1] * (ndc_y * half_tan_y);
+            let dz = fwd[2] + right[2] * (ndc_x * half_tan_x) + up[2] * (ndc_y * half_tan_y);
+            let dlen = (dx * dx + dy * dy + dz * dz).sqrt().max(1e-9);
+            let dir = Vec3::new(dx / dlen, dy / dlen, dz / dlen);
+            let end = Vec3::new(
+                origin.x + dir.x * max_dist,
+                origin.y + dir.y * max_dist,
+                origin.z + dir.z * max_dist,
+            );
 
-    // 1. Nearby GTA SA world buildings & terrain from COL meshes (sorted nearest-first)
-    if let Some(game) = &state.game {
-        let mut nearby: Vec<_> = game
-            .world_instances_in_radius(center[0], center[1], 115.0)
-            .into_iter()
-            .filter(|(_, inst)| {
-                (inst.interior == state.view.interior || state.view.all_interiors)
-                    && !game.is_lod_instance(inst)
-            })
-            .collect();
-        nearby.sort_by(|(_, a), (_, b)| {
-            let da = (a.position.x - center[0]).powi(2) + (a.position.y - center[1]).powi(2);
-            let db = (b.position.x - center[0]).powi(2) + (b.position.y - center[1]).powi(2);
-            da.total_cmp(&db)
-        });
-        let mut world_tris = 0usize;
-        for (_, inst) in nearby {
-            if world_tris > 35_000 {
-                break;
+            let mut best_t = max_dist;
+            let mut best_sample: Option<Value> = None;
+
+            if let Some(ref game) = state.game
+                && let Some(hit) = game.raycast_world_filtered(
+                    origin,
+                    end,
+                    state.document.removals(),
+                    interior_filter,
+                )
+            {
+                best_t = hit.hit.t;
+                best_sample = Some(json!({
+                    "hit": true,
+                    "pixel": [px, py],
+                    "distance": hit.hit.t,
+                    "point": [hit.hit.point.x, hit.hit.point.y, hit.hit.point.z],
+                    "normal": [hit.hit.normal.x, hit.hit.normal.y, hit.hit.normal.z],
+                    "source": "world",
+                    "model_id": hit.model_id,
+                    "model_name": hit.model_name,
+                    "world_index": hit.world_index,
+                }));
             }
-            let Some(col) = game.get_collision(inst.model_id) else {
-                continue;
-            };
-            let wq = haumea_core::math::ipl_quat_to_world_quat(inst.rotation);
-            let basis = rw_quat_to_basis(haumea_core::math::RwQuat::new(
-                -wq[0], -wq[1], -wq[2], wq[3],
-            ));
-            let pos = inst.position;
-            if !col.faces.is_empty() {
-                for &[ia, ib, ic] in &col.faces {
-                    if ia >= col.vertices.len()
-                        || ib >= col.vertices.len()
-                        || ic >= col.vertices.len()
-                    {
-                        continue;
-                    }
-                    let va = col.vertices[ia];
-                    let vb = col.vertices[ib];
-                    let vc = col.vertices[ic];
-                    let v0 = transform_by_basis(pos, basis, [va.x, va.y, va.z]);
-                    let v1 = transform_by_basis(pos, basis, [vb.x, vb.y, vb.z]);
-                    let v2 = transform_by_basis(pos, basis, [vc.x, vc.y, vc.z]);
-                    let e1 = [v1[0] - v0[0], v1[1] - v0[1], v1[2] - v0[2]];
-                    let e2 = [v2[0] - v0[0], v2[1] - v0[1], v2[2] - v0[2]];
-                    let nz = e1[0] * e2[1] - e1[1] * e2[0];
-                    let nx = e1[1] * e2[2] - e1[2] * e2[1];
-                    let ny = e1[2] * e2[0] - e1[0] * e2[2];
-                    let nlen = (nx * nx + ny * ny + nz * nz).sqrt().max(1e-6);
-                    let up_dot = (nz / nlen).abs();
-                    let avg_z = (v0[2] + v1[2] + v2[2]) / 3.0;
-                    let color = if up_dot > 0.85 && avg_z < center[2] + 0.6 {
-                        [76, 82, 92] // asphalt / ground
-                    } else if up_dot > 0.85 {
-                        [134, 128, 120] // roof / balcony floor
-                    } else {
-                        [168, 158, 142] // stucco building walls
-                    };
-                    tris.push(RenderTriangle { v0, v1, v2, color });
-                    world_tris += 1;
-                }
-            }
-            for b in &col.boxes {
-                push_box_triangles(
-                    &mut tris,
-                    [b.min.x, b.min.y, b.min.z],
-                    [b.max.x, b.max.y, b.max.z],
-                    [150, 144, 134],
-                    |p| transform_by_basis(pos, basis, p),
+
+            // Check placed objects against their COL mesh (or AABB fallback)
+            for obj in state.document.objects() {
+                let basis = rotation_degrees_to_basis(obj.rotation);
+                let rel = Vec3::new(
+                    origin.x - obj.position.x,
+                    origin.y - obj.position.y,
+                    origin.z - obj.position.z,
                 );
-                world_tris += 12;
-            }
-        }
-    }
+                let local_origin = Vec3::new(
+                    rel.x * basis.right.x + rel.y * basis.right.y + rel.z * basis.right.z,
+                    rel.x * basis.up.x + rel.y * basis.up.y + rel.z * basis.up.z,
+                    rel.x * basis.at.x + rel.y * basis.at.y + rel.z * basis.at.z,
+                );
+                let local_dir = Vec3::new(
+                    dir.x * basis.right.x + dir.y * basis.right.y + dir.z * basis.right.z,
+                    dir.x * basis.up.x + dir.y * basis.up.y + dir.z * basis.up.z,
+                    dir.x * basis.at.x + dir.y * basis.at.y + dir.z * basis.at.z,
+                );
 
-    // 2. Placed map elements (objects, vehicles, actors, pickups, labels)
-    for obj in state.document.objects() {
-        let color = color_for_placed_object(obj);
-        let basis = rotation_degrees_to_basis(obj.rotation);
-        let pos = obj.position;
-
-        if obj.kind == ElementKind::Object
-            && let Some(col) = state.game.as_ref().and_then(|g| g.get_collision(obj.model_id))
-            && !col.faces.is_empty()
-            && col.faces.len() <= 600
-        {
-            for &[ia, ib, ic] in &col.faces {
-                if ia >= col.vertices.len() || ib >= col.vertices.len() || ic >= col.vertices.len()
+                let hit_res = if let Some(col) =
+                    state.game.as_ref().and_then(|g| g.get_collision(obj.model_id))
                 {
-                    continue;
+                    col.raycast_local(local_origin, local_dir, best_t)
+                        .map(|h| (h.t, h.normal))
+                } else {
+                    ray_aabb_local(local_origin, local_dir, Vec3::new(-0.5, -0.5, -0.5), Vec3::new(0.5, 0.5, 0.5), best_t)
+                };
+
+                if let Some((t, ln)) = hit_res
+                    && t < best_t
+                {
+                    best_t = t;
+                    let pt = Vec3::new(
+                        origin.x + dir.x * t,
+                        origin.y + dir.y * t,
+                        origin.z + dir.z * t,
+                    );
+                    let wn = Vec3::new(
+                        basis.right.x * ln.x + basis.up.x * ln.y + basis.at.x * ln.z,
+                        basis.right.y * ln.x + basis.up.y * ln.y + basis.at.y * ln.z,
+                        basis.right.z * ln.x + basis.up.z * ln.y + basis.at.z * ln.z,
+                    );
+                    best_sample = Some(json!({
+                        "hit": true,
+                        "pixel": [px, py],
+                        "distance": t,
+                        "point": [pt.x, pt.y, pt.z],
+                        "normal": [wn.x, wn.y, wn.z],
+                        "source": "object",
+                        "instance_id": obj.id,
+                        "model_id": obj.model_id,
+                        "kind": obj.kind.as_str(),
+                    }));
                 }
-                let va = col.vertices[ia];
-                let vb = col.vertices[ib];
-                let vc = col.vertices[ic];
-                tris.push(RenderTriangle {
-                    v0: transform_by_basis(pos, basis, [va.x, va.y, va.z]),
-                    v1: transform_by_basis(pos, basis, [vb.x, vb.y, vb.z]),
-                    v2: transform_by_basis(pos, basis, [vc.x, vc.y, vc.z]),
-                    color,
-                });
             }
-            continue;
+
+            samples.push(best_sample.unwrap_or_else(|| {
+                json!({
+                    "hit": false,
+                    "pixel": [px, py],
+                })
+            }));
         }
-
-        let (min, max) = if let Some(col) =
-            state.game.as_ref().and_then(|g| g.get_collision(obj.model_id))
-        {
-            (
-                [col.bounds_min.x, col.bounds_min.y, col.bounds_min.z],
-                [col.bounds_max.x, col.bounds_max.y, col.bounds_max.z],
-            )
-        } else {
-            match obj.kind {
-                ElementKind::Vehicle => ([-0.5, -1.0, -0.5], [0.5, 1.0, 0.7]),
-                ElementKind::Actor | ElementKind::Npc => ([-0.35, -0.35, -0.95], [0.35, 0.35, 0.9]),
-                ElementKind::Pickup => ([-0.3, -0.3, -0.3], [0.3, 0.3, 0.3]),
-                ElementKind::Label => ([-0.2, -0.2, -0.15], [0.2, 0.2, 0.15]),
-                _ => ([-0.5, -0.5, -0.5], [0.5, 0.5, 0.5]),
-            }
-        };
-
-        push_box_triangles(&mut tris, min, max, color, |p| {
-            transform_by_basis(pos, basis, p)
-        });
     }
+    samples
+}
 
-    tris
+fn ray_aabb_local(
+    origin: Vec3,
+    dir: Vec3,
+    min: Vec3,
+    max: Vec3,
+    max_t: f64,
+) -> Option<(f64, Vec3)> {
+    let mut tmin = 0.0f64;
+    let mut tmax = max_t;
+    let mut hit_normal = Vec3::new(0.0, 0.0, 1.0);
+    let axes = [
+        (origin.x, dir.x, min.x, max.x, Vec3::new(-1.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0)),
+        (origin.y, dir.y, min.y, max.y, Vec3::new(0.0, -1.0, 0.0), Vec3::new(0.0, 1.0, 0.0)),
+        (origin.z, dir.z, min.z, max.z, Vec3::new(0.0, 0.0, -1.0), Vec3::new(0.0, 0.0, 1.0)),
+    ];
+    for (o, d, bmin, bmax, n_lo, n_hi) in axes {
+        if d.abs() < 1e-9 {
+            if o < bmin || o > bmax {
+                return None;
+            }
+        } else {
+            let inv = 1.0 / d;
+            let (mut t1, mut t2, n1, n2) = ((bmin - o) * inv, (bmax - o) * inv, n_lo, n_hi);
+            let mut n = n1;
+            if t1 > t2 {
+                std::mem::swap(&mut t1, &mut t2);
+                n = n2;
+            }
+            if t1 > tmin {
+                tmin = t1;
+                hit_normal = n;
+            }
+            tmax = tmax.min(t2);
+            if tmin > tmax {
+                return None;
+            }
+        }
+    }
+    (tmin > 1e-4 && tmin < max_t).then_some((tmin, hit_normal))
 }

@@ -212,6 +212,7 @@ pub fn parse_pawn(map_name: &str, source: &str) -> PawnParseOutput {
             continue;
         };
         let args = split_call_args(args_str);
+        let count_before = document.objects().len();
 
         match func_name {
             "CreateObject" | "CreatePlayerObject" => {
@@ -835,6 +836,13 @@ pub fn parse_pawn(map_name: &str, source: &str) -> PawnParseOutput {
                 }
             }
         }
+
+        if document.objects().len() > count_before
+            && comment_has_float_flag(comment_part)
+            && let Some(last) = document.objects_mut().last_mut()
+        {
+            last.extra.insert("allow_floating".into(), "1".into());
+        }
     }
 
     PawnParseOutput { document, report }
@@ -1441,6 +1449,9 @@ fn format_object_comment(obj: &PlacedObject) -> String {
             parts.push(format!("@group(\"{}\")", escape_pawn_string(&clean)));
         }
     }
+    if crate::mapcheck::is_explicitly_floating(obj) {
+        parts.push("@float".to_string());
+    }
     if parts.is_empty() {
         String::new()
     } else {
@@ -1726,6 +1737,10 @@ fn parse_material_text_call<'a>(
             alignment,
         },
     ))
+}
+
+fn comment_has_float_flag(comment: Option<&str>) -> bool {
+    comment.is_some_and(|c| c.contains("@float"))
 }
 
 fn parse_comment_meta(comment: Option<&str>) -> (Option<String>, Option<String>) {

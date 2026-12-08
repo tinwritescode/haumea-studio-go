@@ -519,6 +519,9 @@ fn malformed_img_col_and_rw_buffers_fail_safely_without_oom() {
     // 5. HM3M multi-material binary encoder packs groups and material texture names
     let dff = DffModel {
         frame_names: vec!["root".into()],
+        frames: Vec::new(),
+        hanim_bones: Vec::new(),
+        atomics: Vec::new(),
         geometries: vec![DffGeometry {
             positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
             normals: vec![[0.0, 0.0, 1.0]; 3],
@@ -534,7 +537,9 @@ fn malformed_img_col_and_rw_buffers_fail_safely_without_oom() {
                 material_index: 0,
                 indices: vec![0, 1, 2],
             }],
+            skin: None,
         }],
+        embedded_col: None,
     };
     let hm3m = encode_multimaterial_mesh_binary(&dff);
     assert_eq!(&hm3m[0..4], b"HM3M");
@@ -584,4 +589,285 @@ SetDynamicObjectMaterialText(tmpobjid, 0, "LINE 1\nLINE 2", 130, "Arial", 28, 1,
     native_doc.rollback_session("agentA").unwrap();
     let after = native_doc.add_object(19353, Vec3::new(4.0, 5.0, 6.0), RotationDegrees::default());
     assert!(after.id > temp.id);
+}
+
+#[test]
+fn ifp_anp3_parses_and_deforms_skinned_dff() {
+    use haumea_core::ifp::parse_ifp;
+    use haumea_core::rw::{
+        DffFrame, DffGeometry, DffMaterial, DffModel, DffSkin, DffSubmesh, HAnimBone,
+    };
+
+    // Build a minimal valid ANP3 binary with 1 animation ("wave"), 1 root bone (bone_id=0),
+    // 2 keyframes (t=0 identity, t=1s rotated 90 deg around Z + shifted +1 on X).
+    let mut anp3 = Vec::new();
+    anp3.extend_from_slice(b"ANP3");
+    anp3.extend_from_slice(&0u32.to_le_bytes()); // offset_eof placeholder
+    let mut lib_name = [0u8; 24];
+    lib_name[..3].copy_from_slice(b"PED");
+    anp3.extend_from_slice(&lib_name);
+    anp3.extend_from_slice(&1u32.to_le_bytes()); // 1 anim
+
+    let mut anim_name = [0u8; 24];
+    anim_name[..4].copy_from_slice(b"wave");
+    anp3.extend_from_slice(&anim_name);
+    anp3.extend_from_slice(&1u32.to_le_bytes()); // 1 bone
+    anp3.extend_from_slice(&32u32.to_le_bytes()); // frame_data_size (2 * 16)
+    anp3.extend_from_slice(&1u32.to_le_bytes());
+
+    let mut bone_name = [0u8; 24];
+    bone_name[..4].copy_from_slice(b"Root");
+    anp3.extend_from_slice(&bone_name);
+    anp3.extend_from_slice(&4i32.to_le_bytes()); // frame_type 4 = rot + trans
+    anp3.extend_from_slice(&2i32.to_le_bytes()); // 2 frames
+    anp3.extend_from_slice(&0i32.to_le_bytes()); // bone_id 0
+
+    // Frame 0: identity quat (0,0,0,1), t=0, trans=(0,0,0)
+    for v in [0i16, 0, 0, 4096, 0, 0, 0, 0] {
+        anp3.extend_from_slice(&v.to_le_bytes());
+    }
+    // Frame 1: +90 deg around Z in RenderWare row-vector space (qz = +sin(45) = +2896, qw = 2896), t=60 (1.0s), trans=(1024,0,0)
+    for v in [0i16, 0, 2896, 2896, 60, 1024, 0, 0] {
+        anp3.extend_from_slice(&v.to_le_bytes());
+    }
+
+    let lib = parse_ifp(&anp3).expect("parse ANP3");
+    assert_eq!(lib.name, "PED");
+    let anim = lib.find("wave").expect("wave anim");
+    assert!((anim.duration - 1.0).abs() < 1e-4);
+
+    let pose_mid = anim.sample_bone_pose(Some(0), "Root", 0.5, false).unwrap();
+    let trans_mid = pose_mid.translation.unwrap();
+    assert!((trans_mid[0] - 0.5).abs() < 1e-3);
+
+    // Build a minimal skinned DFF model with 1 bone at origin and verify posed_geometries transforms vertex
+    let identity4 = [
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+        [0.0, 0.0, 0.0, 1.0],
+    ];
+    let model = DffModel {
+        frame_names: vec!["clump".into(), "Root".into()],
+        frames: vec![
+            DffFrame {
+                name: "clump".into(),
+                rotation: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+                position: [0.0, 0.0, 0.0],
+                parent: -1,
+                hanim_node_id: None,
+            },
+            DffFrame {
+                name: "Root".into(),
+                rotation: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+                position: [0.0, 0.0, 0.0],
+                parent: 0,
+                hanim_node_id: Some(0),
+            },
+        ],
+        hanim_bones: vec![HAnimBone {
+            node_id: 0,
+            node_index: 0,
+            flags: 0,
+        }],
+        atomics: Vec::new(),
+        geometries: vec![DffGeometry {
+            positions: vec![[1.0, 0.0, 0.0]],
+            normals: vec![[1.0, 0.0, 0.0]],
+            uvs: vec![[0.0, 0.0]],
+            colors: vec![[255, 255, 255, 255]],
+            materials: vec![DffMaterial {
+                color: [255, 255, 255, 255],
+                texture_name: None,
+                mask_name: None,
+            }],
+            submeshes: vec![DffSubmesh {
+                material_index: 0,
+                indices: vec![],
+            }],
+            bounding_sphere: [0.0, 0.0, 0.0, 2.0],
+            skin: Some(DffSkin {
+                num_bones: 1,
+                bone_indices: vec![[0, 0, 0, 0]],
+                bone_weights: vec![[1.0, 0.0, 0.0, 0.0]],
+                inv_bind_matrices: vec![identity4],
+            }),
+        }],
+        embedded_col: None,
+    };
+
+    let posed = model.posed_geometries(Some(anim), 1.0, false);
+    let p = posed[0].positions[0];
+    // Vertex (1,0,0) rotated +90 deg around Z -> (0, 1, 0), plus translation (+1, 0, 0) -> (1, 1, 0)
+    assert!((p[0] - 1.0).abs() < 1e-2, "expected x~1.0, got {p:?}");
+    assert!((p[1] - 1.0).abs() < 1e-2, "expected y~1.0, got {p:?}");
+}
+
+#[test]
+fn filtered_raycast_skips_removed_buildings_and_custom_models_mount() {
+    use haumea_core::scene::RemovedBuilding;
+    use std::collections::BTreeMap;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let script = fixtures_root().join("fixture/make_game.py");
+    assert!(
+        Command::new("python3")
+            .arg(&script)
+            .arg(dir.path())
+            .status()
+            .unwrap()
+            .success()
+    );
+    let mut mount = GameMount::open(dir.path()).expect("mount");
+
+    // Without removals, raycast hits building 4206
+    let hit_before = mount.ground_z_at_filtered(1479.55, -1639.61, 15.0, &[]);
+    assert!(hit_before.is_some());
+
+    // With RemoveBuildingForPlayer covering 4206, filtered raycast skips it
+    let removals = vec![RemovedBuilding {
+        id: 1,
+        model_id: 4206,
+        position: Vec3::new(1479.55, -1639.61, 13.65),
+        radius: 5.0,
+    }];
+    let hit_after = mount.ground_z_at_filtered(1479.55, -1639.61, 15.0, &removals);
+    assert!(
+        hit_after.is_none(),
+        "removed world building must not block filtered raycast"
+    );
+
+    // Mount workspace artconfig.txt custom model (-2101)
+    let ws = tempfile::tempdir().expect("workspace");
+    let models_dir = ws.path().join("models");
+    std::fs::create_dir_all(&models_dir).unwrap();
+    // Copy an existing valid DFF from synthetic game IMG if available, or write a minimal empty file
+    std::fs::write(models_dir.join("custom_prop.dff"), b"placeholder").unwrap();
+    std::fs::write(models_dir.join("custom_prop.txd"), b"placeholder").unwrap();
+    std::fs::write(
+        models_dir.join("artconfig.txt"),
+        "AddSimpleModel(-1, 18849, -2101, \"custom_prop.dff\", \"custom_prop.txd\");\n",
+    )
+    .unwrap();
+    let count = mount.mount_workspace_models(ws.path());
+    assert_eq!(count, 1);
+    assert_eq!(mount.summary().custom_model_count, 1);
+    let custom = mount.get_model(-2101).expect("custom model -2101");
+    assert_eq!(custom.model_name, "custom_prop");
+
+    // Verify Scene update_properties changes model_id cleanly with undo/redo
+    let mut doc = MapDocument::new("actor_skin", PawnFormat::Streamer);
+    let actor = doc.add_element(
+        haumea_core::scene::ElementKind::Actor,
+        105,
+        Vec3::new(0.0, 0.0, 3.0),
+        RotationDegrees::default(),
+        BTreeMap::new(),
+    );
+    let mut props = BTreeMap::new();
+    props.insert("skin".into(), "280".into());
+    doc.update_properties(actor.id, &props).unwrap();
+    assert_eq!(doc.objects()[0].model_id, 280);
+    assert!(doc.undo());
+    assert_eq!(doc.objects()[0].model_id, 105);
+    assert!(doc.redo());
+    assert_eq!(doc.objects()[0].model_id, 280);
+}
+
+#[test]
+fn map_check_warns_on_floating_elements_unless_explicitly_exempt() {
+    use haumea_core::mapcheck::{GroundStatus, evaluate_ground_support, run_map_check};
+    use haumea_core::scene::ElementKind;
+    use std::collections::BTreeMap;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let script = fixtures_root().join("fixture/make_game.py");
+    assert!(
+        Command::new("python3")
+            .arg(&script)
+            .arg(dir.path())
+            .status()
+            .unwrap()
+            .success()
+    );
+    let mount = GameMount::open(dir.path()).expect("mount");
+    let (gz, _) = mount
+        .ground_z_at(1479.55, -1639.61, 15.0)
+        .expect("ground hit at PershingPool");
+
+    let mut doc = MapDocument::new("grounding_check", PawnFormat::Streamer);
+    // 1. Floating actor (+2.5m above ground) -> must warn!
+    let floating_actor = doc.add_element(
+        ElementKind::Actor,
+        105,
+        Vec3::new(1479.55, -1639.61, gz + 3.5),
+        RotationDegrees::default(),
+        BTreeMap::new(),
+    );
+    // 2. Grounded actor (at gz + 1.0) -> must pass!
+    let grounded_actor = doc.add_element(
+        ElementKind::Actor,
+        105,
+        Vec3::new(1479.55, -1639.61, gz + 1.0),
+        RotationDegrees::default(),
+        BTreeMap::new(),
+    );
+    // 3. Floating object explicitly marked allow_floating=1 -> must be Exempt (no warning)!
+    let mut float_extra = BTreeMap::new();
+    float_extra.insert("allow_floating".into(), "1".into());
+    let exempt_obj = doc.add_element(
+        ElementKind::Object,
+        19353,
+        Vec3::new(1479.55, -1639.61, gz + 8.0),
+        RotationDegrees::default(),
+        float_extra,
+    );
+    // 4. 3D Text Label floating in air -> naturally exempt (no warning)!
+    let label = doc.add_element(
+        ElementKind::Label,
+        1239,
+        Vec3::new(1479.55, -1639.61, gz + 4.0),
+        RotationDegrees::default(),
+        BTreeMap::new(),
+    );
+
+    let report = run_map_check(&doc, Some(&mount));
+    let grounding_warnings: Vec<_> = report
+        .items
+        .iter()
+        .filter(|i| i.category == "grounding")
+        .collect();
+    assert_eq!(
+        grounding_warnings.len(),
+        1,
+        "only the non-exempt floating actor should warn: {grounding_warnings:?}"
+    );
+    assert_eq!(grounding_warnings[0].instance_ids, vec![floating_actor.id]);
+
+    assert_eq!(
+        evaluate_ground_support(&grounded_actor, doc.objects(), doc.removals(), &mount).status,
+        GroundStatus::Grounded
+    );
+    assert_eq!(
+        evaluate_ground_support(&exempt_obj, doc.objects(), doc.removals(), &mount).status,
+        GroundStatus::Exempt
+    );
+    assert_eq!(
+        evaluate_ground_support(&label, doc.objects(), doc.removals(), &mount).status,
+        GroundStatus::Exempt
+    );
+
+    // Verify @float roundtrips cleanly through Pawn export/import
+    let pawn = export_pawn(&doc);
+    assert!(pawn.contains("@float"), "expected @float tag in exported Pawn:\n{pawn}");
+    let reparsed = parse_pawn("grounding_check", &pawn).document;
+    let reparsed_obj = reparsed
+        .objects()
+        .iter()
+        .find(|o| o.kind == ElementKind::Object && o.model_id == 19353)
+        .expect("reparsed exempt object");
+    assert_eq!(
+        reparsed_obj.extra.get("allow_floating").map(String::as_str),
+        Some("1")
+    );
 }

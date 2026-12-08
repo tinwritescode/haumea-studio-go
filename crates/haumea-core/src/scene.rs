@@ -199,6 +199,7 @@ enum UndoEntry {
     },
     SetExtra {
         id: u64,
+        before_model: i32,
         before_label: Option<String>,
         before_group: Option<String>,
         before_world: i32,
@@ -206,6 +207,7 @@ enum UndoEntry {
         before_draw: f32,
         before_stream: f32,
         before_extra: BTreeMap<String, String>,
+        after_model: i32,
         after_label: Option<String>,
         after_group: Option<String>,
         after_world: i32,
@@ -587,6 +589,7 @@ impl MapDocument {
         let Some(obj) = self.objects.iter_mut().find(|o| o.id == id) else {
             return Err(SceneError::NotFound(id));
         };
+        let before_model = obj.model_id;
         let before_label = obj.label.clone();
         let before_group = obj.group.clone();
         let before_world = obj.world_id;
@@ -597,6 +600,11 @@ impl MapDocument {
 
         for (k, v) in props {
             match k.as_str() {
+                "model" | "model_id" | "skin" => {
+                    if let Ok(n) = v.parse::<i32>() {
+                        obj.model_id = n;
+                    }
+                }
                 "name" => obj.label = if v.is_empty() { None } else { Some(v.clone()) },
                 "group" => obj.group = if v.is_empty() { None } else { Some(v.clone()) },
                 "world" => {
@@ -620,13 +628,18 @@ impl MapDocument {
                     }
                 }
                 _ => {
-                    obj.extra.insert(k.clone(), v.clone());
+                    if v.is_empty() {
+                        obj.extra.remove(k);
+                    } else {
+                        obj.extra.insert(k.clone(), v.clone());
+                    }
                 }
             }
         }
         let updated = obj.clone();
         self.push_undo(UndoEntry::SetExtra {
             id,
+            before_model,
             before_label,
             before_group,
             before_world,
@@ -634,6 +647,7 @@ impl MapDocument {
             before_draw,
             before_stream,
             before_extra,
+            after_model: updated.model_id,
             after_label: updated.label.clone(),
             after_group: updated.group.clone(),
             after_world: updated.world_id,
@@ -750,6 +764,7 @@ impl MapDocument {
             }
             UndoEntry::SetExtra {
                 id,
+                before_model,
                 before_label,
                 before_group,
                 before_world,
@@ -760,6 +775,7 @@ impl MapDocument {
                 ..
             } => {
                 if let Some(obj) = self.objects.iter_mut().find(|o| o.id == *id) {
+                    obj.model_id = *before_model;
                     obj.label = before_label.clone();
                     obj.group = before_group.clone();
                     obj.world_id = *before_world;
@@ -813,6 +829,7 @@ impl MapDocument {
             }
             UndoEntry::SetExtra {
                 id,
+                after_model,
                 after_label,
                 after_group,
                 after_world,
@@ -823,6 +840,7 @@ impl MapDocument {
                 ..
             } => {
                 if let Some(obj) = self.objects.iter_mut().find(|o| o.id == *id) {
+                    obj.model_id = *after_model;
                     obj.label = after_label.clone();
                     obj.group = after_group.clone();
                     obj.world_id = *after_world;

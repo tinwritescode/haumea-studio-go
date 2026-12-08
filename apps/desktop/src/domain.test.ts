@@ -1,12 +1,15 @@
 import { describe, expect, it } from "vitest";
 import {
+  CameraStateSchema,
   SceneSnapshotSchema,
   argbToCssRgba,
   argbToHexColor,
   decodeHm3dMesh,
   decodeHm3mMesh,
   decodeHmtxTexture,
+  hexToArgb,
   iplQuatToThreeQuaternion,
+  parseSampColorLines,
   sampEulerToThreeQuaternion,
   threeQuaternionToSampEuler,
 } from "./domain";
@@ -127,5 +130,23 @@ describe("Boundary validation & helpers", () => {
 
     const q = iplQuatToThreeQuaternion({ x: 0, y: 0, z: 0, w: 1 });
     expect(q.w).toBeCloseTo(1);
+  });
+
+  it("parses SA-MP inline {RRGGBB} color codes and multiline 3D labels", () => {
+    const lines = parseSampColorLines("{FFD700}Grove Street\\n{FFFFFF}Line 2", "#00ff00");
+    expect(lines).toEqual([
+      [{ text: "Grove Street", color: "#FFD700" }],
+      [{ text: "Line 2", color: "#FFFFFF" }],
+    ]);
+    expect(hexToArgb("#ff8040")).toBe(0xffff8040);
+    const cam = CameraStateSchema.parse({
+      camera_revision: 3,
+      position: [1, 2, 3],
+      target: [4, 5, 6],
+      up: [0, 0, 1],
+      fov: 60,
+      viewport: [1280, 720],
+    });
+    expect(cam.camera_revision).toBe(3);
   });
 });

@@ -227,3 +227,63 @@ fn tcp_loopback_enforces_auth_token_constant_time() {
 
     server.stop();
 }
+
+#[test]
+fn capture_asset_preview_and_screen_grid_raycast_work_end_to_end() {
+    let dir = tempfile::tempdir().unwrap();
+    let sock = dir.path().join("preview.sock");
+
+    let mut engine = EngineState::default();
+    engine.document.add_object(
+        19353,
+        haumea_core::math::Vec3::new(0.0, 0.0, 0.0),
+        haumea_core::math::RotationDegrees::default(),
+    );
+    engine.camera.position = [0.0, -5.0, 0.0];
+    engine.camera.target = [0.0, 0.0, 0.0];
+    engine.camera.up = [0.0, 0.0, 1.0];
+    engine.camera.fov = 60.0;
+
+    let state = Arc::new(Mutex::new(engine));
+    let mut server = start_ipc_server(state, TransportConfig::Unix(sock.clone())).unwrap();
+
+    let send = |msg: &str| {
+        let mut s = UnixStream::connect(&sock).unwrap();
+        send_framed(&mut s, msg)
+    };
+
+    // 1. screen_grid hits the placed object at origin (center pixel ray)
+    let grid = send("HAUMEA_IPC/1\nr1@agent\nscreen_grid\n3\n3");
+    assert_eq!(grid["ok"], true);
+    let samples = grid["samples"].as_array().unwrap();
+    assert_eq!(samples.len(), 9);
+    let obj_hits = samples
+        .iter()
+        .filter(|s| s["hit"].as_bool() == Some(true) && s["source"].as_str() == Some("object"))
+        .count();
+    assert!(obj_hits >= 1, "expected screen_grid raycast to hit placed object");
+
+    // 2. capture_pose produces a valid non-empty PNG at 960x540
+    let cap_png = dir.path().join("scene.png");
+    let cap = send(&format!(
+        "HAUMEA_IPC/1\nr2@agent\ncapture_pose\n{}\ntest\n0\n-5\n1\n0\n0\n0\n0\n0\n1\n60",
+        cap_png.display()
+    ));
+    assert_eq!(cap["ok"], true);
+    assert_eq!(cap["width"].as_u64(), Some(960));
+    assert_eq!(cap["height"].as_u64(), Some(540));
+    let png_bytes = std::fs::read(&cap_png).unwrap();
+    assert_eq!(&png_bytes[0..8], b"\x89PNG\r\n\x1a\n");
+
+    // 3. asset_preview produces a valid 128x128 studio preview PNG
+    let prev_png = dir.path().join("asset.png");
+    let prev = send(&format!(
+        "HAUMEA_IPC/1\nr3@agent\nasset_preview\n19353\n{}\n0.785\n128",
+        prev_png.display()
+    ));
+    assert_eq!(prev["ok"], true);
+    let prev_bytes = std::fs::read(&prev_png).unwrap();
+    assert_eq!(&prev_bytes[0..8], b"\x89PNG\r\n\x1a\n");
+
+    server.stop();
+}

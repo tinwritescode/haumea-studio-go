@@ -1,38 +1,60 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  addObject,
+  type WorldInstance,
+  addElement,
+  captureWgpuPreview,
   checkMap,
+  clearObjectMaterial,
   deleteObject,
   duplicateObject,
   exportPawnCode,
+  getCamera,
+  getEnvironment,
   getGameSummary,
   getScene,
+  getViewSettings,
   importPawnSource,
   isTauriRuntime,
+  listAnimLibraries,
+  listAnimsInLibrary,
+  listInteriors,
   pickAndImportPawnFile,
   pickAndMountGameDir,
   pickAndSavePawnFile,
   redoScene,
+  removeWorldBuilding,
+  restoreWorldBuilding,
   searchModels,
+  setCamera,
+  setEnvironment,
   setMapFormat,
   setObjectMaterial,
+  setViewSettings,
+  snapElementToGround,
   subscribeSceneChanges,
   undoScene,
+  updateElementProperties,
   updateObjectTransform,
 } from "./api";
+import { InspectorPanel } from "./components/InspectorPanel";
+import { LeftSidebar } from "./components/LeftSidebar";
 import {
+  type AnimSummary,
+  type CameraState,
+  type ElementKind,
   type GameSummary,
   type GizmoMode,
+  type InteriorEntry,
   type MapCheckReport,
+  type MaterialOverride,
+  type ModelCategory,
   type ModelDef,
-  type PawnFormat,
   type PlacedObject,
   type RotationDegrees,
   type SceneSnapshot,
   type Vec3,
-  argbToHexColor,
 } from "./domain";
-import { SceneViewport } from "./viewport/SceneViewport";
+import { type AnimPlaybackState, SceneViewport } from "./viewport/SceneViewport";
 
 const BROWSER_PREVIEW_SCENE: SceneSnapshot = {
   scene_revision: 0,
@@ -44,7 +66,7 @@ const BROWSER_PREVIEW_SCENE: SceneSnapshot = {
       id: 1,
       kind: "object",
       model_id: 19353,
-      position: { x: 0, y: 0, z: 1.5 },
+      position: { x: 2496, y: -1670, z: 14.5 },
       rotation: { x: 0, y: 0, z: 0 },
       source_degrees: [0, 0, 0],
       draw_distance: 300,
@@ -63,11 +85,25 @@ const BROWSER_PREVIEW_SCENE: SceneSnapshot = {
   dirty: false,
 };
 
-function hexToArgb(hex: string): number {
-  const clean = hex.replace(/^#/, "");
-  const rgb = Number.parseInt(clean, 16);
-  if (Number.isNaN(rgb)) return 0;
-  return (0xff000000 | (rgb & 0xffffff)) >>> 0;
+function defaultModelForKind(kind: ElementKind): number {
+  switch (kind) {
+    case "vehicle":
+      return 411;
+    case "actor":
+      return 105;
+    case "npc":
+      return 280;
+    case "pickup":
+      return 1240;
+    case "checkpoint":
+      return 1317;
+    case "mapicon":
+      return 52;
+    case "label":
+      return 1239;
+    default:
+      return 19353;
+  }
 }
 
 export function App() {
@@ -76,17 +112,38 @@ export function App() {
   const [game, setGame] = useState<GameSummary | null>(null);
   const [gameVersion, setGameVersion] = useState(0);
   const [selectedId, setSelectedId] = useState<number | null>(1);
+  const [pickedWorld, setPickedWorld] = useState<WorldInstance | null>(null);
   const [gizmoMode, setGizmoMode] = useState<GizmoMode>("translate");
+  const [pickWorldMode, setPickWorldMode] = useState(false);
+
+  const [hour, setHour] = useState(12);
+  const [interior, setInterior] = useState(0);
+  const [allInteriors, setAllInteriors] = useState(false);
+  const [showCollision, setShowCollision] = useState(false);
+  const [externalCamera, setExternalCamera] = useState<CameraState | null>(null);
+  const liveCameraTargetRef = useRef<[number, number, number]>([2496, -1670, 13.8]);
+
   const [modelQuery, setModelQuery] = useState("");
+  const [modelCategory, setModelCategory] = useState<ModelCategory>("all");
   const [models, setModels] = useState<ModelDef[]>([]);
-  const [quickModelId, setQuickModelId] = useState("19353");
+  const [interiors, setInteriors] = useState<InteriorEntry[]>([]);
+  const [animLibraries, setAnimLibraries] = useState<string[]>([]);
+  const [selectedAnimLib, setSelectedAnimLib] = useState("PED");
+  const [anims, setAnims] = useState<AnimSummary[]>([]);
+  const [animPlayback, setAnimPlayback] = useState<AnimPlaybackState | null>(null);
+
   const [pawnModal, setPawnModal] = useState<{ mode: "export" | "import"; code: string } | null>(
     null,
   );
+  const [teleportModal, setTeleportModal] = useState<{ x: string; y: string; z: string } | null>(
+    null,
+  );
+  const [wgpuPreviewUrl, setWgpuPreviewUrl] = useState<string | null>(null);
   const [mapCheck, setMapCheck] = useState<MapCheckReport | null>(null);
+  const [groundWarnings, setGroundWarnings] = useState<Map<number, string>>(new Map());
   const [status, setStatus] = useState<string>(
     tauri
-      ? "Ready — Namaka IPC active. Mount GTA SA folder or open a .pwn / .map / .ipl file."
+      ? "Ready — Live GTA SA WebGL2 + wgpu MCP Preview active."
       : "Browser preview (run via Tauri for Rust core & Namaka IPC).",
   );
 
@@ -104,8 +161,14 @@ export function App() {
     let active = true;
     let unlisten: (() => void) | null = null;
     const refresh = () => {
-      void Promise.all([getScene(), getGameSummary()])
-        .then(([s, g]) => {
+      void Promise.all([
+        getScene(),
+        getGameSummary(),
+        getCamera(),
+        getEnvironment(),
+        getViewSettings(),
+      ])
+        .then(([s, g, cam, env, view]) => {
           if (!active) return;
           applySceneSnapshot(s);
           const nextDir = g?.game_dir ?? null;
@@ -114,6 +177,12 @@ export function App() {
             setGameVersion((v) => v + 1);
           }
           setGame(g);
+          setExternalCamera(cam);
+          liveCameraTargetRef.current = cam.target;
+          setHour(env.hour);
+          setInterior(view.interior);
+          setAllInteriors(view.all_interiors);
+          setShowCollision(view.collision);
         })
         .catch((err: unknown) => {
           if (active) setStatus(`Sync error: ${String(err)}`);
@@ -134,15 +203,63 @@ export function App() {
     };
   }, [tauri, applySceneSnapshot]);
 
+  // Load models when query/category changes
   useEffect(() => {
     if (!tauri || !game) return;
     const handle = window.setTimeout(() => {
-      void searchModels(modelQuery, 60)
+      void searchModels(modelQuery, 80, modelCategory)
         .then(setModels)
         .catch(() => {});
     }, 120);
     return () => window.clearTimeout(handle);
-  }, [tauri, game, modelQuery]);
+  }, [tauri, game, modelQuery, modelCategory]);
+
+  // Load interiors & animation library list when GTA SA is mounted
+  useEffect(() => {
+    if (!tauri || !game) return;
+    void listInteriors("", 120)
+      .then(setInteriors)
+      .catch(() => {});
+    void listAnimLibraries()
+      .then((libs) => {
+        setAnimLibraries(libs);
+        if (libs.length > 0 && !libs.includes(selectedAnimLib)) {
+          setSelectedAnimLib(libs[0] ?? "PED");
+        }
+      })
+      .catch(() => {});
+  }, [tauri, gameVersion]);
+
+  // Load animations inside selected IFP library
+  useEffect(() => {
+    if (!tauri || !game || !selectedAnimLib) return;
+    void listAnimsInLibrary(selectedAnimLib)
+      .then(setAnims)
+      .catch(() => {});
+  }, [tauri, game, selectedAnimLib]);
+
+  // Live grounding validation whenever scene or GTA mount changes
+  useEffect(() => {
+    if (!tauri || !game) {
+      setGroundWarnings(new Map());
+      return;
+    }
+    const handle = window.setTimeout(() => {
+      void checkMap()
+        .then((report) => {
+          const next = new Map<number, string>();
+          for (const item of report.items) {
+            if (item.category !== "grounding") continue;
+            for (const id of item.instance_ids) {
+              next.set(id, item.text);
+            }
+          }
+          setGroundWarnings(next);
+        })
+        .catch(() => {});
+    }, 240);
+    return () => window.clearTimeout(handle);
+  }, [tauri, game, scene.scene_revision, scene.objects, scene.removals]);
 
   const selectedObj: PlacedObject | null =
     scene.objects.find((o) => o.id === selectedId) ?? null;
@@ -156,7 +273,7 @@ export function App() {
       setGame(summary);
       setGameVersion((v) => v + 1);
       setStatus(
-        `Mounted ${summary.model_count} models (${summary.img_archive_count} IMG archives, SA-MP: ${summary.has_samp_assets ? "yes" : "no"}).`,
+        `Mounted ${summary.model_count} models (${summary.custom_model_count} custom 0.3.DL, ${summary.anim_library_count} IFP libs).`,
       );
     } catch (err: unknown) {
       setStatus(`Mount failed: ${String(err)}`);
@@ -169,9 +286,17 @@ export function App() {
       const res = await pickAndImportPawnFile();
       if (!res) return;
       applySceneSnapshot(res.scene);
-      setSelectedId(res.scene.objects[0]?.id ?? null);
+      const first = res.scene.objects[0];
+      setSelectedId(first?.id ?? null);
+      if (first) {
+        const cam = await setCamera({
+          position: [first.position.x + 16, first.position.y - 20, first.position.z + 10],
+          target: [first.position.x, first.position.y, first.position.z],
+        });
+        setExternalCamera({ ...cam, camera_revision: cam.camera_revision + 1 });
+      }
       setStatus(
-        `Imported ${res.report.objects_imported} objects, ${res.report.materials_imported} materials, ${res.report.removals_imported} removals.`,
+        `Imported ${res.report.objects_imported} elements, ${res.report.materials_imported} materials, ${res.report.removals_imported} removals.`,
       );
     } catch (err: unknown) {
       setStatus(`Open failed: ${String(err)}`);
@@ -190,20 +315,39 @@ export function App() {
     }
   };
 
-  const handlePlaceModel = async (modelId: number) => {
+  const handleQuickCreate = async (kind: ElementKind, modelOverride?: number) => {
     if (!tauri) return;
     try {
-      const anchor = selectedObj?.position ?? { x: 0, y: 0, z: 1.5 };
-      const next = await addObject({
+      const [tx, ty, tz] = liveCameraTargetRef.current;
+      const modelId = modelOverride ?? defaultModelForKind(kind);
+      const extra: Record<string, string> = {};
+      if (kind === "label") {
+        extra.text = "{FFD700}New 3D Text\n{FFFFFF}Edit in Inspector";
+        extra.color = "0xFFFFE866";
+      } else if (kind === "checkpoint") {
+        extra.size = "2.0";
+      } else if (kind === "gangzone") {
+        extra.min_x = String(Math.round(tx - 15));
+        extra.min_y = String(Math.round(ty - 15));
+        extra.max_x = String(Math.round(tx + 15));
+        extra.max_y = String(Math.round(ty + 15));
+        extra.color = "0x8034D399";
+      }
+      const next = await addElement({
+        kind,
         modelId,
-        position: { x: anchor.x + 2, y: anchor.y, z: anchor.z },
+        position: { x: tx, y: ty, z: tz },
         rotation: { x: 0, y: 0, z: 0 },
+        extra,
+        snap: true,
       });
       applySceneSnapshot(next);
-      setSelectedId(next.objects[next.objects.length - 1]?.id ?? null);
-      setStatus(`Placed model ${modelId}`);
+      const created = next.objects[next.objects.length - 1];
+      setSelectedId(created?.id ?? null);
+      setPickedWorld(null);
+      setStatus(`Created ${kind} #${modelId} at (${tx.toFixed(1)}, ${ty.toFixed(1)}, ${tz.toFixed(1)})`);
     } catch (err: unknown) {
-      setStatus(`Place failed: ${String(err)}`);
+      setStatus(`Create ${kind} failed: ${String(err)}`);
     }
   };
 
@@ -225,124 +369,96 @@ export function App() {
     [tauri, applySceneSnapshot],
   );
 
-  const handleFormatChange = async (format: PawnFormat) => {
+  const handleCameraChange = useCallback(
+    (pos: [number, number, number], target: [number, number, number]) => {
+      liveCameraTargetRef.current = target;
+      if (!tauri) return;
+      void setCamera({ position: pos, target }).catch(() => {});
+    },
+    [tauri],
+  );
+
+  const handleTeleport = async (x: number, y: number, z: number, nextInterior?: number) => {
     if (!tauri) return;
     try {
-      const next = await setMapFormat(format);
-      applySceneSnapshot(next);
-    } catch (err: unknown) {
-      setStatus(`Format change failed: ${String(err)}`);
-    }
-  };
-
-  const handleShowExport = async () => {
-    if (!tauri) return;
-    try {
-      const code = await exportPawnCode();
-      setPawnModal({ mode: "export", code });
-    } catch (err: unknown) {
-      setStatus(`Export failed: ${String(err)}`);
-    }
-  };
-
-  const handleImportFromModal = async () => {
-    if (!tauri || !pawnModal) return;
-    try {
-      const res = await importPawnSource(scene.map_name, pawnModal.code);
-      applySceneSnapshot(res.scene);
-      setSelectedId(res.scene.objects[0]?.id ?? null);
-      setPawnModal(null);
-      setStatus(`Imported ${res.report.objects_imported} objects from Pawn snippet.`);
-    } catch (err: unknown) {
-      setStatus(`Import failed: ${String(err)}`);
-    }
-  };
-
-  const handleUndo = async () => {
-    if (!tauri) return;
-    try {
-      applySceneSnapshot(await undoScene());
-    } catch (err: unknown) {
-      setStatus(`Undo failed: ${String(err)}`);
-    }
-  };
-
-  const handleRedo = async () => {
-    if (!tauri) return;
-    try {
-      applySceneSnapshot(await redoScene());
-    } catch (err: unknown) {
-      setStatus(`Redo failed: ${String(err)}`);
-    }
-  };
-
-  const handleDuplicate = async () => {
-    if (!tauri || !selectedObj) return;
-    try {
-      const next = await duplicateObject(selectedObj.id, { x: 2, y: 0, z: 0 });
-      applySceneSnapshot(next);
-      setSelectedId(next.objects[next.objects.length - 1]?.id ?? null);
-    } catch (err: unknown) {
-      setStatus(`Duplicate failed: ${String(err)}`);
-    }
-  };
-
-  const handleDelete = async () => {
-    if (!tauri || !selectedObj) return;
-    try {
-      const next = await deleteObject(selectedObj.id);
-      applySceneSnapshot(next);
-      setSelectedId(null);
-    } catch (err: unknown) {
-      setStatus(`Delete failed: ${String(err)}`);
-    }
-  };
-
-  const handleTintChange = async (hex: string) => {
-    if (!tauri || !selectedObj) return;
-    try {
-      const existing = selectedObj.materials.find((m) => m.slot === 0 && m.kind === "texture");
-      const next = await setObjectMaterial({
-        id: selectedObj.id,
-        material: {
-          kind: "texture",
-          slot: 0,
-          source_model: existing && existing.kind === "texture" ? existing.source_model : -1,
-          txd_name: existing && existing.kind === "texture" ? existing.txd_name : "none",
-          texture_name: existing && existing.kind === "texture" ? existing.texture_name : "none",
-          color_argb: hexToArgb(hex),
-        },
+      if (nextInterior !== undefined) {
+        await setViewSettings({ interior: nextInterior, allInteriors: false });
+        setInterior(nextInterior);
+        setAllInteriors(false);
+      }
+      const cam = await setCamera({
+        position: [x - 12, y - 14, z + 6],
+        target: [x, y, z + 1],
       });
-      applySceneSnapshot(next);
+      liveCameraTargetRef.current = [x, y, z + 1];
+      setExternalCamera({ ...cam, camera_revision: Date.now() & 0x7fffffff });
+      setStatus(`Teleported to (${x.toFixed(1)}, ${y.toFixed(1)}, ${z.toFixed(1)})`);
     } catch (err: unknown) {
-      setStatus(`Material update failed: ${String(err)}`);
+      setStatus(`Teleport failed: ${String(err)}`);
     }
   };
 
-  const currentSlot0Tint =
-    selectedObj?.materials.find((m) => m.slot === 0 && m.kind === "texture") ?? null;
-  const currentTintHex =
-    currentSlot0Tint && currentSlot0Tint.kind === "texture"
-      ? (argbToHexColor(currentSlot0Tint.color_argb) ?? "#ffffff")
-      : "#ffffff";
+  const handleCaptureWgpuModal = async () => {
+    if (!tauri) return;
+    try {
+      setStatus("Rendering hardware wgpu MCP preview…");
+      const frame = await captureWgpuPreview(960, 540);
+      if (!frame) {
+        setStatus("wgpu preview returned empty frame.");
+        return;
+      }
+      const canvas = document.createElement("canvas");
+      canvas.width = frame.width;
+      canvas.height = frame.height;
+      const ctx = canvas.getContext("2d");
+      if (ctx) {
+        const imgData = ctx.createImageData(frame.width, frame.height);
+        imgData.data.set(frame.rgba);
+        ctx.putImageData(imgData, 0, 0);
+        setWgpuPreviewUrl(canvas.toDataURL("image/png"));
+        setStatus(`Captured ${frame.width}×${frame.height} wgpu MCP preview.`);
+      }
+    } catch (err: unknown) {
+      setStatus(`wgpu preview failed: ${String(err)}`);
+    }
+  };
 
   return (
     <div className="studio-root">
       <header className="toolbar">
         <div className="toolbar-group">
           <strong className="brand">Haumea RS</strong>
-          <span className="pill">{scene.map_name}{scene.dirty ? " *" : ""}</span>
+          <span className="pill">
+            {scene.map_name}
+            {scene.dirty ? " *" : ""}
+          </span>
           <button type="button" onClick={() => void handleMountGame()} disabled={!tauri}>
             {game ? `GTA SA (${game.model_count})` : "Mount GTA SA…"}
           </button>
           <button type="button" onClick={() => void handleOpenPawn()} disabled={!tauri}>
-            Open .pwn
+            Open
           </button>
           <button type="button" onClick={() => void handleSavePawn()} disabled={!tauri}>
-            Save .pwn
+            Save
           </button>
-          <button type="button" onClick={() => void handleShowExport()} disabled={!tauri}>
-            Pawn Code
+          <button
+            type="button"
+            onClick={() => {
+              if (!tauri) return;
+              void exportPawnCode()
+                .then((code) => setPawnModal({ mode: "export", code }))
+                .catch((err: unknown) => setStatus(`Export failed: ${String(err)}`));
+            }}
+            disabled={!tauri}
+          >
+            Pawn
+          </button>
+          <button
+            type="button"
+            onClick={() => setPawnModal({ mode: "import", code: "" })}
+            disabled={!tauri}
+          >
+            Paste
           </button>
           <button
             type="button"
@@ -355,20 +471,14 @@ export function App() {
                     `Map Check: ${report.errors} errors, ${report.warnings} warnings (${report.format}).`,
                   );
                 })
-                .catch((err: unknown) => {
-                  setStatus(`Map Check failed: ${String(err)}`);
-                });
+                .catch((err: unknown) => setStatus(`Map Check failed: ${String(err)}`));
             }}
             disabled={!tauri}
           >
-            Map Check
+            {groundWarnings.size > 0 ? `Check (!${groundWarnings.size})` : "Check"}
           </button>
-          <button
-            type="button"
-            onClick={() => setPawnModal({ mode: "import", code: "" })}
-            disabled={!tauri}
-          >
-            Paste .pwn
+          <button type="button" onClick={() => void handleCaptureWgpuModal()} disabled={!tauri}>
+            MCP Preview
           </button>
         </div>
 
@@ -387,220 +497,349 @@ export function App() {
           >
             Rotate
           </button>
+          <button
+            type="button"
+            className={pickWorldMode ? "active" : ""}
+            onClick={() => setPickWorldMode((v) => !v)}
+            title="Click GTA SA world buildings to inspect or RemoveBuildingForPlayer"
+          >
+            Pick World
+          </button>
+          <button
+            type="button"
+            className={showCollision ? "active" : ""}
+            onClick={() => {
+              const next = !showCollision;
+              setShowCollision(next);
+              if (tauri) void setViewSettings({ collision: next }).catch(() => {});
+            }}
+          >
+            COL
+          </button>
+          <label className="hour-slider" title="Time of Day">
+            <span>{String(hour).padStart(2, "0")}:00</span>
+            <input
+              type="range"
+              min={0}
+              max={23}
+              value={hour}
+              onChange={(e) => {
+                const h = Number.parseInt(e.target.value, 10) || 0;
+                setHour(h);
+                if (tauri) void setEnvironment({ hour: h }).catch(() => {});
+              }}
+            />
+          </label>
+          <select
+            aria-label="Teleport Interior"
+            value=""
+            disabled={!tauri || interiors.length === 0}
+            onChange={(e) => {
+              const idx = Number.parseInt(e.target.value, 10);
+              const entry = interiors.find((i) => i.index === idx);
+              if (entry) {
+                void handleTeleport(
+                  entry.position.x,
+                  entry.position.y,
+                  entry.position.z,
+                  entry.interior,
+                );
+              }
+            }}
+          >
+            <option value="">Interiors ({interiors.length})…</option>
+            {interiors.map((i) => (
+              <option key={i.index} value={i.index}>
+                [{i.interior}] {i.name || i.key}
+              </option>
+            ))}
+          </select>
+          <button
+            type="button"
+            disabled={!tauri}
+            onClick={() =>
+              setTeleportModal({
+                x: liveCameraTargetRef.current[0].toFixed(1),
+                y: liveCameraTargetRef.current[1].toFixed(1),
+                z: liveCameraTargetRef.current[2].toFixed(1),
+              })
+            }
+          >
+            Goto XYZ
+          </button>
           <select
             aria-label="Pawn output format"
             value={scene.format}
             onChange={(e) => {
               const val = e.target.value;
               if (val === "native" || val === "streamer") {
-                void handleFormatChange(val);
+                void setMapFormat(val)
+                  .then(applySceneSnapshot)
+                  .catch((err: unknown) => setStatus(`Format error: ${String(err)}`));
               }
             }}
           >
-            <option value="streamer">Streamer (CreateDynamicObject)</option>
-            <option value="native">Native (CreateObject)</option>
+            <option value="streamer">Streamer</option>
+            <option value="native">Native</option>
           </select>
-          <button type="button" onClick={() => void handleUndo()} disabled={!scene.can_undo}>
+          <button
+            type="button"
+            onClick={() => void undoScene().then(applySceneSnapshot).catch(() => {})}
+            disabled={!scene.can_undo}
+          >
             Undo
           </button>
-          <button type="button" onClick={() => void handleRedo()} disabled={!scene.can_redo}>
+          <button
+            type="button"
+            onClick={() => void redoScene().then(applySceneSnapshot).catch(() => {})}
+            disabled={!scene.can_redo}
+          >
             Redo
           </button>
         </div>
       </header>
 
       <main className="workspace">
-        <aside className="panel panel-left">
-          <section className="panel-section">
-            <div className="section-header">
-              <h2>Scene ({scene.objects.length})</h2>
-            </div>
-            <div className="quick-add">
-              <input
-                type="number"
-                value={quickModelId}
-                onChange={(e) => setQuickModelId(e.target.value)}
-                placeholder="Model ID"
-              />
-              <button
-                type="button"
-                disabled={!tauri}
-                onClick={() => {
-                  const id = Number.parseInt(quickModelId, 10);
-                  if (!Number.isNaN(id)) void handlePlaceModel(id);
-                }}
-              >
-                + Place
-              </button>
-            </div>
-            <ul className="item-list">
-              {scene.objects.map((obj) => (
-                <li key={obj.id}>
-                  <button
-                    type="button"
-                    className={obj.id === selectedId ? "row selected" : "row"}
-                    onClick={() => setSelectedId(obj.id)}
-                  >
-                    <span>#{obj.model_id}</span>
-                    <span className="muted">{obj.label ?? `inst_${obj.id}`}</span>
-                  </button>
-                </li>
-              ))}
-            </ul>
-            {scene.removals.length > 0 && (
-              <div className="sublist">
-                <h3>World Removals ({scene.removals.length})</h3>
-                {scene.removals.map((r) => (
-                  <div key={r.id} className="muted small">
-                    model {r.model_id} @ ({r.position.x.toFixed(1)}, {r.position.y.toFixed(1)}) r=
-                    {r.radius}
-                  </div>
-                ))}
-              </div>
-            )}
-          </section>
-
-          <section className="panel-section">
-            <div className="section-header">
-              <h2>Model Browser</h2>
-            </div>
-            <input
-              type="search"
-              placeholder={game ? "Filter ID / DFF / TXD…" : "Mount GTA SA to browse models"}
-              value={modelQuery}
-              onChange={(e) => setModelQuery(e.target.value)}
-              disabled={!game}
-            />
-            <ul className="item-list">
-              {models.map((m) => (
-                <li key={m.id}>
-                  <button
-                    type="button"
-                    className="row"
-                    onClick={() => void handlePlaceModel(m.id)}
-                  >
-                    <span>{m.id}</span>
-                    <span className="muted">{m.model_name}</span>
-                  </button>
-                </li>
-              ))}
-            </ul>
-          </section>
-        </aside>
+        <LeftSidebar
+          tauri={tauri}
+          game={game}
+          objects={scene.objects}
+          removals={scene.removals}
+          groundWarnings={groundWarnings}
+          selectedId={selectedId}
+          selectedObj={selectedObj}
+          modelQuery={modelQuery}
+          modelCategory={modelCategory}
+          models={models}
+          animLibraries={animLibraries}
+          selectedAnimLib={selectedAnimLib}
+          anims={anims}
+          animPlayback={animPlayback}
+          onSelectObject={(id) => {
+            setSelectedId(id);
+            setPickedWorld(null);
+          }}
+          onQuickCreate={(kind, modelId) => void handleQuickCreate(kind, modelId)}
+          onRestoreRemoval={(id) => {
+            if (!tauri) return;
+            void restoreWorldBuilding(id)
+              .then(applySceneSnapshot)
+              .catch((err: unknown) => setStatus(`Restore failed: ${String(err)}`));
+          }}
+          onModelQueryChange={setModelQuery}
+          onModelCategoryChange={setModelCategory}
+          onSelectAnimLib={setSelectedAnimLib}
+          onAnimPlaybackChange={setAnimPlayback}
+          onApplyAnimToSelected={(lib, name) => {
+            if (!tauri || !selectedObj) return;
+            void updateElementProperties({
+              id: selectedObj.id,
+              props: { anim_lib: lib, anim_name: name },
+            })
+              .then((next) => {
+                applySceneSnapshot(next);
+                setStatus(`Applied animation ${lib}/${name} to #${selectedObj.id}.`);
+              })
+              .catch((err: unknown) => setStatus(`Apply anim failed: ${String(err)}`));
+          }}
+        />
 
         <section className="viewport-area">
           <SceneViewport
             objects={scene.objects}
+            removals={scene.removals}
             selectedId={selectedId}
             gizmoMode={gizmoMode}
             gameMountedVersion={gameVersion}
-            onSelect={setSelectedId}
+            hour={hour}
+            interior={interior}
+            allInteriors={allInteriors}
+            pickWorldMode={pickWorldMode}
+            externalCamera={externalCamera}
+            animPlayback={animPlayback}
+            onSelect={(id) => {
+              setSelectedId(id);
+              if (id !== null) setPickedWorld(null);
+            }}
+            onPickWorldInstance={(inst) => {
+              setPickedWorld(inst);
+              if (inst) setSelectedId(null);
+            }}
             onCommitTransform={handleCommitTransform}
+            onCameraChange={handleCameraChange}
+            onAnimTimeTick={(t) =>
+              setAnimPlayback((prev) => (prev ? { ...prev, timeSec: t } : null))
+            }
           />
         </section>
 
-        <aside className="panel panel-right">
-          <div className="section-header">
-            <h2>Inspector</h2>
-          </div>
-          {selectedObj ? (
-            <div className="inspector-body">
-              <div className="kv">
-                <span>Instance</span>
-                <strong>#{selectedObj.id} (Model {selectedObj.model_id})</strong>
-              </div>
-              {selectedObj.group && (
-                <div className="kv">
-                  <span>Group</span>
-                  <span>{selectedObj.group}</span>
-                </div>
-              )}
-
-              <h3>Position (GTA Z-Up)</h3>
-              <div className="vec3-grid">
-                {(["x", "y", "z"] as const).map((axis) => (
-                  <label key={`pos-${axis}`}>
-                    {axis.toUpperCase()}
-                    <input
-                      type="number"
-                      step="0.25"
-                      value={Number(selectedObj.position[axis].toFixed(3))}
-                      onChange={(e) => {
-                        const val = Number.parseFloat(e.target.value);
-                        if (Number.isNaN(val)) return;
-                        handleCommitTransform(
-                          selectedObj.id,
-                          { ...selectedObj.position, [axis]: val },
-                          selectedObj.rotation,
-                        );
-                      }}
-                    />
-                  </label>
-                ))}
-              </div>
-
-              <h3>Rotation (SA-MP Rz·Rx·Ry °)</h3>
-              <div className="vec3-grid">
-                {(["x", "y", "z"] as const).map((axis) => (
-                  <label key={`rot-${axis}`}>
-                    R{axis.toUpperCase()}
-                    <input
-                      type="number"
-                      step="1"
-                      value={Number(selectedObj.rotation[axis].toFixed(2))}
-                      onChange={(e) => {
-                        const val = Number.parseFloat(e.target.value);
-                        if (Number.isNaN(val)) return;
-                        handleCommitTransform(
-                          selectedObj.id,
-                          selectedObj.position,
-                          { ...selectedObj.rotation, [axis]: val },
-                        );
-                      }}
-                    />
-                  </label>
-                ))}
-              </div>
-
-              <h3>Material Slot 0 Tint</h3>
-              <div className="kv">
-                <span>Color ARGB</span>
-                <input
-                  type="color"
-                  value={currentTintHex}
-                  disabled={!tauri}
-                  onChange={(e) => void handleTintChange(e.target.value)}
-                />
-              </div>
-
-              <div className="action-row">
-                <button type="button" onClick={() => void handleDuplicate()} disabled={!tauri}>
-                  Duplicate
-                </button>
-                <button
-                  type="button"
-                  className="danger"
-                  onClick={() => void handleDelete()}
-                  disabled={!tauri}
-                >
-                  Delete
-                </button>
-              </div>
-            </div>
-          ) : (
-            <p className="muted small">Click an object in the 3D viewport or scene outliner.</p>
-          )}
-        </aside>
+        <InspectorPanel
+          tauri={tauri}
+          gameMounted={game !== null}
+          selectedObj={selectedObj}
+          groundWarning={selectedObj ? (groundWarnings.get(selectedObj.id) ?? null) : null}
+          pickedWorld={pickedWorld}
+          onCommitTransform={handleCommitTransform}
+          onUpdateProperties={(id, props) => {
+            if (!tauri) return;
+            void updateElementProperties({ id, props })
+              .then(applySceneSnapshot)
+              .catch((err: unknown) => setStatus(`Update failed: ${String(err)}`));
+          }}
+          onSetMaterial={(id, material: MaterialOverride) => {
+            if (!tauri) return;
+            void setObjectMaterial({ id, material })
+              .then(applySceneSnapshot)
+              .catch((err: unknown) => setStatus(`Material failed: ${String(err)}`));
+          }}
+          onClearMaterial={(id, slot) => {
+            if (!tauri) return;
+            void clearObjectMaterial(id, slot)
+              .then(applySceneSnapshot)
+              .catch((err: unknown) => setStatus(`Clear material failed: ${String(err)}`));
+          }}
+          onSnapToGround={(id) => {
+            if (!tauri) return;
+            void snapElementToGround(id)
+              .then((next) => {
+                applySceneSnapshot(next);
+                setStatus(`Snapped #${id} to GTA ground collision.`);
+              })
+              .catch((err: unknown) => setStatus(`Snap failed: ${String(err)}`));
+          }}
+          onDuplicate={(id) => {
+            if (!tauri) return;
+            void duplicateObject(id, { x: 2, y: 0, z: 0 })
+              .then((next) => {
+                applySceneSnapshot(next);
+                setSelectedId(next.objects[next.objects.length - 1]?.id ?? null);
+              })
+              .catch((err: unknown) => setStatus(`Duplicate failed: ${String(err)}`));
+          }}
+          onDelete={(id) => {
+            if (!tauri) return;
+            void deleteObject(id)
+              .then((next) => {
+                applySceneSnapshot(next);
+                setSelectedId(null);
+              })
+              .catch((err: unknown) => setStatus(`Delete failed: ${String(err)}`));
+          }}
+          onRemoveWorldBuilding={(inst, radius) => {
+            if (!tauri) return;
+            void removeWorldBuilding({
+              modelId: inst.model_id,
+              position: inst.position,
+              radius,
+            })
+              .then((next) => {
+                applySceneSnapshot(next);
+                setPickedWorld(null);
+                setStatus(`Added RemoveBuildingForPlayer for model #${inst.model_id}.`);
+              })
+              .catch((err: unknown) => setStatus(`Remove building failed: ${String(err)}`));
+          }}
+          onClearPickedWorld={() => setPickedWorld(null)}
+          onPreviewActorAnim={(actorId, lib, name) => {
+            setSelectedAnimLib(lib.toUpperCase());
+            setAnimPlayback({
+              targetId: actorId,
+              library: lib,
+              name,
+              duration: 2.0,
+              playing: true,
+              looped: true,
+              speed: 1,
+              timeSec: 0,
+            });
+          }}
+        />
       </main>
 
-      <footer className="statusbar">{status}</footer>
+      <footer className="statusbar">
+        <span>{status}</span>
+      </footer>
+
+      {wgpuPreviewUrl && (
+        <div className="modal-backdrop" role="dialog" aria-modal="true">
+          <div className="modal">
+            <div className="section-header">
+              <h2>Hardware wgpu MCP Preview (Exact Namaka Capture)</h2>
+              <button type="button" onClick={() => setWgpuPreviewUrl(null)}>
+                Close
+              </button>
+            </div>
+            <img src={wgpuPreviewUrl} alt="wgpu MCP preview" className="preview-img" />
+          </div>
+        </div>
+      )}
+
+      {teleportModal && (
+        <div className="modal-backdrop" role="dialog" aria-modal="true">
+          <div className="modal small-modal">
+            <div className="section-header">
+              <h2>Teleport Camera (GTA Z-Up)</h2>
+              <button type="button" onClick={() => setTeleportModal(null)}>
+                Close
+              </button>
+            </div>
+            <div className="vec3-grid">
+              {(["x", "y", "z"] as const).map((axis) => (
+                <label key={axis}>
+                  {axis.toUpperCase()}
+                  <input
+                    type="number"
+                    value={teleportModal[axis]}
+                    onChange={(e) =>
+                      setTeleportModal({ ...teleportModal, [axis]: e.target.value })
+                    }
+                  />
+                </label>
+              ))}
+            </div>
+            <div className="action-row">
+              <button
+                type="button"
+                onClick={() => {
+                  const x = Number.parseFloat(teleportModal.x) || 0;
+                  const y = Number.parseFloat(teleportModal.y) || 0;
+                  const z = Number.parseFloat(teleportModal.z) || 14;
+                  setTeleportModal(null);
+                  void handleTeleport(x, y, z, 0);
+                }}
+              >
+                Teleport
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setTeleportModal(null);
+                  void handleTeleport(2496, -1670, 13.8, 0);
+                }}
+              >
+                Grove Street
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setTeleportModal(null);
+                  void handleTeleport(1481, -1742, 14.0, 0);
+                }}
+              >
+                Pershing Sq
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {mapCheck && (
         <div className="modal-backdrop" role="dialog" aria-modal="true">
           <div className="modal">
             <div className="section-header">
               <h2>
-                Map Check — {mapCheck.errors} errors, {mapCheck.warnings} warnings ({mapCheck.format})
+                Map Check — {mapCheck.errors} errors, {mapCheck.warnings} warnings ({mapCheck.format}
+                )
               </h2>
               <button type="button" onClick={() => setMapCheck(null)}>
                 Close
@@ -637,7 +876,7 @@ export function App() {
               readOnly={pawnModal.mode === "export"}
               onChange={(e) => setPawnModal({ ...pawnModal, code: e.target.value })}
               rows={18}
-              placeholder="Paste CreateObject / CreateDynamicObject / RemoveBuildingForPlayer lines here…"
+              placeholder="Paste CreateObject / CreateDynamicObject / CreateDynamic3DTextLabel / CreateActor / RemoveBuildingForPlayer lines here…"
             />
             <div className="action-row">
               {pawnModal.mode === "export" ? (
@@ -653,7 +892,20 @@ export function App() {
                   Copy
                 </button>
               ) : (
-                <button type="button" onClick={() => void handleImportFromModal()}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!tauri) return;
+                    void importPawnSource(scene.map_name, pawnModal.code)
+                      .then((res) => {
+                        applySceneSnapshot(res.scene);
+                        setSelectedId(res.scene.objects[0]?.id ?? null);
+                        setPawnModal(null);
+                        setStatus(`Imported ${res.report.objects_imported} elements from Pawn.`);
+                      })
+                      .catch((err: unknown) => setStatus(`Import failed: ${String(err)}`));
+                  }}
+                >
                   Import into Scene
                 </button>
               )}

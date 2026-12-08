@@ -1,16 +1,27 @@
-use haumea_core::game::{GameMount, GameSummary, read_text_lossy};
+use haumea_core::game::{
+    GameMount, GameSummary, TextureCatalogEntry, is_world_instance_removed, read_text_lossy,
+};
 use haumea_core::ide::ModelDef;
-use haumea_core::ipl::IplInstance;
+use haumea_core::ifp::AnimSummary;
+use haumea_core::ipl::{InteriorEntry, IplInstance};
 use haumea_core::mapcheck::{MapCheckReport, run_map_check};
 use haumea_core::math::{RotationDegrees, Vec3};
 use haumea_core::pawn::{PawnImportReport, export_pawn, parse_map_file, parse_pawn};
-use haumea_core::rw::{encode_mesh_binary, encode_multimaterial_mesh_binary};
+use haumea_core::rw::{
+    encode_mesh_binary, encode_multimaterial_mesh_binary,
+    encode_multimaterial_mesh_binary_from_geoms,
+};
 use haumea_core::scene::{
-    MapDocument, MaterialOverride, PawnFormat, SceneSnapshot,
+    ElementKind, MapDocument, MaterialOverride, PawnFormat, SceneSnapshot,
 };
 use haumea_ipc::protocol::default_unix_socket_path;
-use haumea_ipc::{EngineState, IpcServerHandle, TransportConfig, start_ipc_server};
+use haumea_ipc::renderer::render_scene_rgba;
+use haumea_ipc::{
+    CameraState, EngineState, EnvironmentState, IpcServerHandle, TransportConfig, ViewSettings,
+    start_ipc_server,
+};
 use serde::Serialize;
+use std::collections::BTreeMap;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -31,15 +42,36 @@ struct SceneWithRevision {
 }
 
 #[derive(Debug, Serialize)]
+struct CameraWithRevision {
+    camera_revision: u32,
+    #[serde(flatten)]
+    camera: CameraState,
+}
+
+#[derive(Debug, Serialize)]
 struct ImportPawnResponse {
     scene: SceneWithRevision,
     report: PawnImportReport,
+}
+
+#[derive(Debug, Serialize)]
+struct WorldInstanceItem {
+    world_index: usize,
+    #[serde(flatten)]
+    instance: IplInstance,
 }
 
 fn snapshot_with_rev(guard: &EngineState) -> SceneWithRevision {
     SceneWithRevision {
         scene_revision: guard.scene_revision,
         scene: guard.document.snapshot(),
+    }
+}
+
+fn camera_with_rev(guard: &EngineState) -> CameraWithRevision {
+    CameraWithRevision {
+        camera_revision: guard.camera_revision,
+        camera: guard.camera.clone(),
     }
 }
 
@@ -78,6 +110,14 @@ fn encode_hmtx(width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {
 fn default_empty_state() -> EngineState {
     let mut state = EngineState::default();
     state.document = MapDocument::new("untitled", PawnFormat::Streamer);
+    // Start at Grove Street when GTA SA is mounted so live world is visible immediately
+    state.camera = CameraState {
+        position: [2484.0, -1682.0, 17.5],
+        target: [2496.0, -1670.0, 13.8],
+        up: [0.0, 0.0, 1.0],
+        fov: 60.0,
+        viewport: [1280, 720],
+    };
     state
 }
 
@@ -120,8 +160,16 @@ fn read_workspace_cfg() -> (Option<String>, Option<String>) {
 
 #[tauri::command]
 async fn mount_game(path: String, state: State<'_, AppState>) -> Result<GameSummary, String> {
+    let ws_dir = {
+        let guard = state.engine.lock().map_err(|e| e.to_string())?;
+        guard.workspace_dir.clone()
+    };
     let mount = tauri::async_runtime::spawn_blocking(move || {
-        GameMount::open(&path).map_err(|e| e.to_string())
+        let mut m = GameMount::open(&path).map_err(|e| e.to_string())?;
+        if let Some(ws) = ws_dir {
+            m.mount_workspace_models(Path::new(&ws));
+        }
+        Ok::<_, String>(m)
     })
     .await
     .map_err(|e| e.to_string())??;
@@ -143,6 +191,7 @@ fn get_game_summary(state: State<'_, AppState>) -> Result<Option<GameSummary>, S
 #[tauri::command]
 fn search_models(
     query: String,
+    category: Option<String>,
     limit: usize,
     state: State<'_, AppState>,
 ) -> Result<Vec<ModelDef>, String> {
@@ -151,10 +200,106 @@ fn search_models(
         return Ok(Vec::new());
     };
     Ok(game
-        .search_models(&query, limit.min(200))
+        .search_models_filtered(&query, category.as_deref(), limit.min(200))
         .into_iter()
         .cloned()
         .collect())
+}
+
+#[tauri::command]
+async fn search_textures(
+    query: String,
+    limit: usize,
+    state: State<'_, AppState>,
+) -> Result<Vec<TextureCatalogEntry>, String> {
+    let Some(game) = clone_game(&state.engine)? else {
+        return Ok(Vec::new());
+    };
+    tauri::async_runtime::spawn_blocking(move || game.search_textures(&query, limit.min(120)))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn list_interiors(
+    filter: Option<String>,
+    limit: Option<usize>,
+    state: State<'_, AppState>,
+) -> Result<Vec<InteriorEntry>, String> {
+    let guard = state.engine.lock().map_err(|e| e.to_string())?;
+    let Some(game) = guard.game.as_deref() else {
+        return Ok(Vec::new());
+    };
+    let q = filter.unwrap_or_default().trim().to_ascii_lowercase();
+    let cap = limit.unwrap_or(120).min(500);
+    Ok(game
+        .interiors()
+        .iter()
+        .filter(|e| {
+            q.is_empty()
+                || e.name.to_ascii_lowercase().contains(&q)
+                || e.key.to_ascii_lowercase().contains(&q)
+                || e.interior.to_string() == q
+        })
+        .take(cap)
+        .cloned()
+        .collect())
+}
+
+#[tauri::command]
+fn list_anim_libraries(state: State<'_, AppState>) -> Result<Vec<String>, String> {
+    let guard = state.engine.lock().map_err(|e| e.to_string())?;
+    let Some(game) = guard.game.as_deref() else {
+        return Ok(Vec::new());
+    };
+    Ok(game.anim_libraries().to_vec())
+}
+
+#[tauri::command]
+async fn list_anims_in_library(
+    library: String,
+    state: State<'_, AppState>,
+) -> Result<Vec<AnimSummary>, String> {
+    let Some(game) = clone_game(&state.engine)? else {
+        return Ok(Vec::new());
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        game.list_anims_in_library(&library).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn get_posed_model_mesh(
+    model_id: i32,
+    anim_lib: Option<String>,
+    anim_name: Option<String>,
+    time_sec: f32,
+    looped: Option<bool>,
+    state: State<'_, AppState>,
+) -> Result<Response, String> {
+    let Some(game) = clone_game(&state.engine)? else {
+        return Ok(Response::new(Vec::new()));
+    };
+    let bytes = tauri::async_runtime::spawn_blocking(move || {
+        let Some((geoms, _dur)) = game
+            .load_posed_model_mesh(
+                model_id,
+                anim_lib.as_deref(),
+                anim_name.as_deref(),
+                time_sec,
+                looped.unwrap_or(true),
+            )
+            .map_err(|e| e.to_string())?
+        else {
+            return Ok(Vec::new());
+        };
+        Ok::<Vec<u8>, String>(encode_multimaterial_mesh_binary_from_geoms(&geoms))
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    Ok(Response::new(bytes))
 }
 
 #[tauri::command]
@@ -163,26 +308,137 @@ fn get_world_instances_near(
     y: f64,
     radius: f64,
     limit: usize,
+    interior: Option<i32>,
+    all_interiors: Option<bool>,
     state: State<'_, AppState>,
-) -> Result<Vec<IplInstance>, String> {
+) -> Result<Vec<WorldInstanceItem>, String> {
     let guard = state.engine.lock().map_err(|e| e.to_string())?;
     let Some(game) = guard.game.as_deref() else {
         return Ok(Vec::new());
     };
-    let mut nearby: Vec<IplInstance> = game
-        .world_instances_in_radius(x, y, radius)
+    let target_int = interior.unwrap_or(guard.view.interior);
+    let show_all = all_interiors.unwrap_or(guard.view.all_interiors);
+    let removals = guard.document.removals();
+
+    let mut nearby: Vec<WorldInstanceItem> = game
+        .world_instances_in_radius(x, y, radius.clamp(10.0, 450.0))
         .into_iter()
-        .map(|(_, inst)| inst)
-        .filter(|inst| !game.is_lod_instance(inst))
-        .cloned()
+        .filter(|(_, inst)| {
+            !game.is_lod_instance(inst)
+                && (show_all || inst.interior == target_int)
+                && !is_world_instance_removed(inst, removals)
+        })
+        .map(|(world_index, inst)| WorldInstanceItem {
+            world_index,
+            instance: inst.clone(),
+        })
         .collect();
     nearby.sort_by(|a, b| {
-        let da = (a.position.x - x).powi(2) + (a.position.y - y).powi(2);
-        let db = (b.position.x - x).powi(2) + (b.position.y - y).powi(2);
+        let da = (a.instance.position.x - x).powi(2) + (a.instance.position.y - y).powi(2);
+        let db = (b.instance.position.x - x).powi(2) + (b.instance.position.y - y).powi(2);
         da.total_cmp(&db)
     });
     nearby.truncate(limit.min(500));
     Ok(nearby)
+}
+
+#[tauri::command]
+fn get_camera(state: State<'_, AppState>) -> Result<CameraWithRevision, String> {
+    let guard = state.engine.lock().map_err(|e| e.to_string())?;
+    Ok(camera_with_rev(&guard))
+}
+
+#[tauri::command]
+fn set_camera(
+    position: [f64; 3],
+    target: [f64; 3],
+    fov: Option<f64>,
+    viewport: Option<[u32; 2]>,
+    state: State<'_, AppState>,
+) -> Result<CameraWithRevision, String> {
+    let mut guard = state.engine.lock().map_err(|e| e.to_string())?;
+    guard.camera.position = position;
+    guard.camera.target = target;
+    if let Some(f) = fov {
+        guard.camera.fov = f.clamp(20.0, 120.0);
+    }
+    if let Some(vp) = viewport {
+        guard.camera.viewport = [vp[0].max(1), vp[1].max(1)];
+    }
+    Ok(camera_with_rev(&guard))
+}
+
+#[tauri::command]
+fn get_environment(state: State<'_, AppState>) -> Result<EnvironmentState, String> {
+    let guard = state.engine.lock().map_err(|e| e.to_string())?;
+    Ok(guard.environment.clone())
+}
+
+#[tauri::command]
+fn set_environment(
+    hour: u8,
+    minute: Option<u8>,
+    weather_a: Option<u8>,
+    state: State<'_, AppState>,
+) -> Result<EnvironmentState, String> {
+    mutate_engine(&state.engine, |guard| {
+        guard.environment.hour = hour % 24;
+        if let Some(m) = minute {
+            guard.environment.minute = m % 60;
+        }
+        if let Some(w) = weather_a {
+            guard.environment.weather_a = w;
+        }
+        guard.bump_scene();
+        Ok(guard.environment.clone())
+    })
+}
+
+#[tauri::command]
+fn get_view_settings(state: State<'_, AppState>) -> Result<ViewSettings, String> {
+    let guard = state.engine.lock().map_err(|e| e.to_string())?;
+    Ok(guard.view.clone())
+}
+
+#[tauri::command]
+fn set_view_settings(
+    interior: Option<i32>,
+    all_interiors: Option<bool>,
+    collision: Option<bool>,
+    state: State<'_, AppState>,
+) -> Result<ViewSettings, String> {
+    mutate_engine(&state.engine, |guard| {
+        if let Some(i) = interior {
+            guard.view.interior = i;
+        }
+        if let Some(a) = all_interiors {
+            guard.view.all_interiors = a;
+        }
+        if let Some(c) = collision {
+            guard.view.collision = c;
+        }
+        guard.bump_scene();
+        Ok(guard.view.clone())
+    })
+}
+
+#[tauri::command]
+async fn capture_wgpu_preview(
+    width: Option<u32>,
+    height: Option<u32>,
+    state: State<'_, AppState>,
+) -> Result<Response, String> {
+    let w = width.unwrap_or(960).clamp(160, 1280);
+    let h = height.unwrap_or(540).clamp(90, 720);
+    let engine = Arc::clone(&state.engine);
+    let bytes = tauri::async_runtime::spawn_blocking(move || {
+        let guard = engine.lock().map_err(|e| e.to_string())?;
+        let rgba = render_scene_rgba(&guard, &guard.camera, w, h, guard.view.collision);
+        Ok::<Vec<u8>, String>(encode_hmtx(w, h, &rgba))
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    Ok(Response::new(bytes))
 }
 
 #[tauri::command]
@@ -448,6 +704,124 @@ fn add_object(
 }
 
 #[tauri::command]
+fn add_element(
+    kind: ElementKind,
+    model_id: i32,
+    mut position: Vec3,
+    rotation: RotationDegrees,
+    extra: Option<BTreeMap<String, String>>,
+    snap: Option<bool>,
+    state: State<'_, AppState>,
+) -> Result<SceneWithRevision, String> {
+    mutate_engine(&state.engine, |guard| {
+        if snap.unwrap_or(false)
+            && let Some(ref game) = guard.game
+            && let Some((gz, _)) =
+                game.ground_z_at_filtered(position.x, position.y, position.z, guard.document.removals())
+        {
+            let offset = match kind {
+                ElementKind::Actor | ElementKind::Npc => 1.0,
+                ElementKind::Label => 1.6,
+                ElementKind::Vehicle => 0.75,
+                ElementKind::Checkpoint | ElementKind::Gangzone => 0.0,
+                _ => game
+                    .get_collision(model_id)
+                    .map(|c| c.ground_offset())
+                    .unwrap_or(0.0),
+            };
+            position.z = gz + offset;
+        }
+        guard
+            .document
+            .add_element(kind, model_id, position, rotation, extra.unwrap_or_default());
+        guard.bump_scene();
+        Ok(snapshot_with_rev(guard))
+    })
+}
+
+#[tauri::command]
+fn update_element_properties(
+    id: u64,
+    props: BTreeMap<String, String>,
+    state: State<'_, AppState>,
+) -> Result<SceneWithRevision, String> {
+    mutate_engine(&state.engine, |guard| {
+        guard
+            .document
+            .update_properties(id, &props)
+            .map_err(|e| e.to_string())?;
+        guard.bump_scene();
+        Ok(snapshot_with_rev(guard))
+    })
+}
+
+#[tauri::command]
+fn snap_element_to_ground(id: u64, state: State<'_, AppState>) -> Result<SceneWithRevision, String> {
+    mutate_engine(&state.engine, |guard| {
+        let Some(obj) = guard.document.objects().iter().find(|o| o.id == id).cloned() else {
+            return Err(format!("element not found: {id}"));
+        };
+        let Some(ref game) = guard.game else {
+            return Err("mount GTA SA first to snap to ground".into());
+        };
+        let Some((gz, _)) = game.ground_z_at_filtered(
+            obj.position.x,
+            obj.position.y,
+            obj.position.z,
+            guard.document.removals(),
+        ) else {
+            return Err("no ground collision found below element".into());
+        };
+        let offset = match obj.kind {
+            ElementKind::Actor | ElementKind::Npc => 1.0,
+            ElementKind::Vehicle => 0.75,
+            ElementKind::Label => 1.6,
+            ElementKind::Checkpoint | ElementKind::Gangzone => 0.0,
+            _ => game
+                .get_collision(obj.model_id)
+                .map(|c| c.ground_offset())
+                .unwrap_or(0.0),
+        };
+        let mut pos = obj.position;
+        pos.z = gz + offset;
+        guard
+            .document
+            .update_transform(id, pos, obj.rotation)
+            .map_err(|e| e.to_string())?;
+        guard.bump_scene();
+        Ok(snapshot_with_rev(guard))
+    })
+}
+
+#[tauri::command]
+fn remove_world_building(
+    model_id: i32,
+    position: Vec3,
+    radius: f32,
+    state: State<'_, AppState>,
+) -> Result<SceneWithRevision, String> {
+    mutate_engine(&state.engine, |guard| {
+        guard
+            .document
+            .add_removal(model_id, position, radius.max(0.25));
+        guard.bump_scene();
+        Ok(snapshot_with_rev(guard))
+    })
+}
+
+#[tauri::command]
+fn restore_world_building(id: u64, state: State<'_, AppState>) -> Result<SceneWithRevision, String> {
+    mutate_engine(&state.engine, |guard| {
+        guard
+            .document
+            .remove_removal(id)
+            .map_err(|e| e.to_string())?;
+        guard.bump_scene();
+        Ok(snapshot_with_rev(guard))
+    })
+}
+
+#[tauri::command]
 fn update_object_transform(
     id: u64,
     position: Vec3,
@@ -474,6 +848,22 @@ fn set_object_material(
         guard
             .document
             .set_material(id, material)
+            .map_err(|e| e.to_string())?;
+        guard.bump_scene();
+        Ok(snapshot_with_rev(guard))
+    })
+}
+
+#[tauri::command]
+fn clear_object_material(
+    id: u64,
+    slot: i32,
+    state: State<'_, AppState>,
+) -> Result<SceneWithRevision, String> {
+    mutate_engine(&state.engine, |guard| {
+        guard
+            .document
+            .clear_material(id, slot)
             .map_err(|e| e.to_string())?;
         guard.bump_scene();
         Ok(snapshot_with_rev(guard))
@@ -570,10 +960,13 @@ pub fn run() {
     }
 
     let mut initial = default_empty_state();
-    initial.workspace_dir = workspace_dir;
+    initial.workspace_dir = workspace_dir.clone();
     if let Some(ref gd) = game_dir
-        && let Ok(mount) = GameMount::open(gd)
+        && let Ok(mut mount) = GameMount::open(gd)
     {
+        if let Some(ref ws) = workspace_dir {
+            mount.mount_workspace_models(Path::new(ws));
+        }
         initial.game = Some(Arc::new(mount));
     }
     if let Some(ref mp) = open_map
@@ -637,7 +1030,19 @@ pub fn run() {
             mount_game,
             get_game_summary,
             search_models,
+            search_textures,
+            list_interiors,
+            list_anim_libraries,
+            list_anims_in_library,
+            get_posed_model_mesh,
             get_world_instances_near,
+            get_camera,
+            set_camera,
+            get_environment,
+            set_environment,
+            get_view_settings,
+            set_view_settings,
+            capture_wgpu_preview,
             get_model_mesh_binary,
             get_model_multimaterial_mesh,
             get_model_texture_binary,
@@ -651,8 +1056,14 @@ pub fn run() {
             export_pawn_code,
             save_pawn_file,
             add_object,
+            add_element,
+            update_element_properties,
+            snap_element_to_ground,
+            remove_world_building,
+            restore_world_building,
             update_object_transform,
             set_object_material,
+            clear_object_material,
             duplicate_object,
             delete_object,
             undo_scene,

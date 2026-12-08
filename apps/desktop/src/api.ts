@@ -3,27 +3,45 @@ import { listen } from "@tauri-apps/api/event";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { z } from "zod";
 import {
+  type AnimSummary,
+  AnimSummarySchema,
+  type CameraState,
+  CameraStateSchema,
   type DecodedHm3dMesh,
   type DecodedHm3mMesh,
   type DecodedHmtxTexture,
+  type ElementKind,
+  type EnvironmentState,
+  EnvironmentStateSchema,
   type GameSummary,
   GameSummarySchema,
   type ImportPawnResponse,
   ImportPawnResponseSchema,
+  type InteriorEntry,
+  InteriorEntrySchema,
   type MapCheckReport,
   MapCheckReportSchema,
   type MaterialOverride,
+  type ModelCategory,
   type ModelDef,
   ModelDefSchema,
   type PawnFormat,
   type RotationDegrees,
   type SceneSnapshot,
   SceneSnapshotSchema,
+  type TextureCatalogEntry,
+  TextureCatalogEntrySchema,
   type Vec3,
+  type ViewSettings,
+  ViewSettingsSchema,
+  type WorldInstance,
+  WorldInstanceSchema,
   decodeHm3dMesh,
   decodeHm3mMesh,
   decodeHmtxTexture,
 } from "./domain";
+
+export type { WorldInstance };
 
 export async function subscribeSceneChanges(onChange: () => void): Promise<() => void> {
   return listen("haumea://scene-changed", () => onChange());
@@ -54,6 +72,47 @@ export async function getGameSummary(): Promise<GameSummary | null> {
   return invokeParsed("get_game_summary", {}, GameSummarySchema.nullable());
 }
 
+export async function getCamera(): Promise<CameraState> {
+  return invokeParsed("get_camera", {}, CameraStateSchema);
+}
+
+export async function setCamera(params: {
+  position: [number, number, number];
+  target: [number, number, number];
+  fov?: number;
+  viewport?: [number, number];
+}): Promise<CameraState> {
+  return invokeParsed("set_camera", params, CameraStateSchema);
+}
+
+export async function getEnvironment(): Promise<EnvironmentState> {
+  return invokeParsed("get_environment", {}, EnvironmentStateSchema);
+}
+
+export async function setEnvironment(params: {
+  hour: number;
+  minute?: number;
+  weatherA?: number;
+}): Promise<EnvironmentState> {
+  return invokeParsed(
+    "set_environment",
+    { hour: params.hour, minute: params.minute ?? 0, weatherA: params.weatherA },
+    EnvironmentStateSchema,
+  );
+}
+
+export async function getViewSettings(): Promise<ViewSettings> {
+  return invokeParsed("get_view_settings", {}, ViewSettingsSchema);
+}
+
+export async function setViewSettings(params: {
+  interior?: number;
+  allInteriors?: boolean;
+  collision?: boolean;
+}): Promise<ViewSettings> {
+  return invokeParsed("set_view_settings", params, ViewSettingsSchema);
+}
+
 export async function pickAndMountGameDir(): Promise<GameSummary | null> {
   const selected = await open({
     directory: true,
@@ -64,29 +123,52 @@ export async function pickAndMountGameDir(): Promise<GameSummary | null> {
   return invokeParsed("mount_game", { path: selected }, GameSummarySchema);
 }
 
-export async function searchModels(query: string, limit = 80): Promise<ModelDef[]> {
-  return invokeParsed("search_models", { query, limit }, z.array(ModelDefSchema));
+export async function searchModels(
+  query: string,
+  limit = 80,
+  category?: ModelCategory,
+): Promise<ModelDef[]> {
+  return invokeParsed(
+    "search_models",
+    { query, category: category && category !== "all" ? category : null, limit },
+    z.array(ModelDefSchema),
+  );
 }
 
-const WorldInstanceSchema = z.object({
-  model_id: z.number(),
-  model_name: z.string(),
-  interior: z.number(),
-  position: z.object({ x: z.number(), y: z.number(), z: z.number() }),
-  rotation: z.object({ x: z.number(), y: z.number(), z: z.number(), w: z.number() }),
-});
+export async function searchTextures(query: string, limit = 60): Promise<TextureCatalogEntry[]> {
+  return invokeParsed("search_textures", { query, limit }, z.array(TextureCatalogEntrySchema));
+}
 
-export type WorldInstance = z.infer<typeof WorldInstanceSchema>;
+export async function listInteriors(filter = "", limit = 120): Promise<InteriorEntry[]> {
+  return invokeParsed("list_interiors", { filter, limit }, z.array(InteriorEntrySchema));
+}
 
-export async function getWorldInstancesNear(
-  x: number,
-  y: number,
-  radius = 90,
-  limit = 60,
-): Promise<WorldInstance[]> {
+export async function listAnimLibraries(): Promise<string[]> {
+  return invokeParsed("list_anim_libraries", {}, z.array(z.string()));
+}
+
+export async function listAnimsInLibrary(library: string): Promise<AnimSummary[]> {
+  return invokeParsed("list_anims_in_library", { library }, z.array(AnimSummarySchema));
+}
+
+export async function getWorldInstancesNear(params: {
+  x: number;
+  y: number;
+  radius?: number;
+  limit?: number;
+  interior?: number;
+  allInteriors?: boolean;
+}): Promise<WorldInstance[]> {
   return invokeParsed(
     "get_world_instances_near",
-    { x, y, radius, limit },
+    {
+      x: params.x,
+      y: params.y,
+      radius: params.radius ?? 165,
+      limit: params.limit ?? 220,
+      interior: params.interior ?? null,
+      allInteriors: params.allInteriors ?? null,
+    },
     z.array(WorldInstanceSchema),
   );
 }
@@ -136,15 +218,52 @@ export async function addObject(params: {
   position: Vec3;
   rotation: RotationDegrees;
 }): Promise<SceneSnapshot> {
+  return invokeParsed("add_object", params, SceneSnapshotSchema);
+}
+
+export async function addElement(params: {
+  kind: ElementKind;
+  modelId: number;
+  position: Vec3;
+  rotation: RotationDegrees;
+  extra?: Record<string, string>;
+  snap?: boolean;
+}): Promise<SceneSnapshot> {
   return invokeParsed(
-    "add_object",
+    "add_element",
     {
+      kind: params.kind,
       modelId: params.modelId,
       position: params.position,
       rotation: params.rotation,
+      extra: params.extra ?? {},
+      snap: params.snap ?? true,
     },
     SceneSnapshotSchema,
   );
+}
+
+export async function updateElementProperties(params: {
+  id: number;
+  props: Record<string, string>;
+}): Promise<SceneSnapshot> {
+  return invokeParsed("update_element_properties", params, SceneSnapshotSchema);
+}
+
+export async function snapElementToGround(id: number): Promise<SceneSnapshot> {
+  return invokeParsed("snap_element_to_ground", { id }, SceneSnapshotSchema);
+}
+
+export async function removeWorldBuilding(params: {
+  modelId: number;
+  position: Vec3;
+  radius: number;
+}): Promise<SceneSnapshot> {
+  return invokeParsed("remove_world_building", params, SceneSnapshotSchema);
+}
+
+export async function restoreWorldBuilding(id: number): Promise<SceneSnapshot> {
+  return invokeParsed("restore_world_building", { id }, SceneSnapshotSchema);
 }
 
 export async function updateObjectTransform(params: {
@@ -152,26 +271,18 @@ export async function updateObjectTransform(params: {
   position: Vec3;
   rotation: RotationDegrees;
 }): Promise<SceneSnapshot> {
-  return invokeParsed(
-    "update_object_transform",
-    {
-      id: params.id,
-      position: params.position,
-      rotation: params.rotation,
-    },
-    SceneSnapshotSchema,
-  );
+  return invokeParsed("update_object_transform", params, SceneSnapshotSchema);
 }
 
 export async function setObjectMaterial(params: {
   id: number;
   material: MaterialOverride;
 }): Promise<SceneSnapshot> {
-  return invokeParsed(
-    "set_object_material",
-    { id: params.id, material: params.material },
-    SceneSnapshotSchema,
-  );
+  return invokeParsed("set_object_material", params, SceneSnapshotSchema);
+}
+
+export async function clearObjectMaterial(id: number, slot: number): Promise<SceneSnapshot> {
+  return invokeParsed("clear_object_material", { id, slot }, SceneSnapshotSchema);
 }
 
 export async function duplicateObject(id: number, offset: Vec3): Promise<SceneSnapshot> {
@@ -212,6 +323,25 @@ export async function fetchModelMultimaterialMesh(
   return buf ? decodeHm3mMesh(buf) : null;
 }
 
+export async function fetchPosedModelMesh(params: {
+  modelId: number;
+  animLib?: string;
+  animName?: string;
+  timeSec: number;
+  looped?: boolean;
+}): Promise<DecodedHm3mMesh | null> {
+  const buf = toArrayBuffer(
+    await invoke("get_posed_model_mesh", {
+      modelId: params.modelId,
+      animLib: params.animLib ?? null,
+      animName: params.animName ?? null,
+      timeSec: params.timeSec,
+      looped: params.looped ?? true,
+    }),
+  );
+  return buf ? decodeHm3mMesh(buf) : null;
+}
+
 export async function fetchModelTextureBinary(
   modelId: number,
 ): Promise<DecodedHmtxTexture | null> {
@@ -231,5 +361,13 @@ export async function fetchTextureRgba(params: {
       sourceModelId: params.sourceModelId ?? null,
     }),
   );
+  return buf ? decodeHmtxTexture(buf) : null;
+}
+
+export async function captureWgpuPreview(
+  width = 960,
+  height = 540,
+): Promise<DecodedHmtxTexture | null> {
+  const buf = toArrayBuffer(await invoke("capture_wgpu_preview", { width, height }));
   return buf ? decodeHmtxTexture(buf) : null;
 }

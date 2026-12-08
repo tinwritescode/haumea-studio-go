@@ -67,7 +67,10 @@ fn main() {
 
     if let Some(ref gd) = game_dir {
         match GameMount::open(gd) {
-            Ok(mount) => {
+            Ok(mut mount) => {
+                if let Some(ref ws) = engine.workspace_dir {
+                    mount.mount_workspace_models(Path::new(ws));
+                }
                 engine.game = Some(Arc::new(mount));
             }
             Err(e) => {
