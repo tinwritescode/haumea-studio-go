@@ -457,9 +457,6 @@ impl GpuContext {
             if tex.width == 0 || tex.height == 0 {
                 return None;
             }
-            if self.tex_bgs.len() > 1200 {
-                self.tex_bgs.clear();
-            }
             let bg = upload_rgba_bind_group(
                 &self.device,
                 &self.queue,
@@ -546,6 +543,10 @@ impl GpuContext {
             inline_bgs.insert(id, bg);
         }
 
+        // Evict stale texture cache only between frames (never mid-frame)
+        if self.tex_bgs.len() > 1200 {
+            self.tex_bgs.clear();
+        }
         // Warm game textures into self.tex_bgs before creating the render pass borrow
         if let Some(g) = game {
             for batch in &pack.batches {
@@ -1083,7 +1084,8 @@ fn build_scene_geometry(
                 let color_argb = obj
                     .extra
                     .get("color")
-                    .and_then(|s| parse_hex_color(s))
+                    .and_then(|s| parse_samp_rgba_color(s))
+                    .map(rgba_bytes_to_argb)
                     .unwrap_or(0xFF_FF_E8_66);
                 let rast = render_text_rgba(text, 384, 128, color_argb, 0xB8_0F_17_2A, 1, true, true);
                 let id = next_inline_id;
@@ -1149,8 +1151,7 @@ fn build_scene_geometry(
                 let rgba = obj
                     .extra
                     .get("color")
-                    .and_then(|s| parse_hex_color(s))
-                    .map(argb_to_rgba)
+                    .and_then(|s| parse_samp_rgba_color(s))
                     .unwrap_or([64, 200, 120, 110]);
                 let color = [
                     rgba[0] as f32 / 255.0,
@@ -2051,12 +2052,48 @@ fn normalize3(v: [f32; 3]) -> [f32; 3] {
     }
 }
 
-fn parse_hex_color(raw: &str) -> Option<u32> {
-    let s = raw.trim().trim_start_matches("0x").trim_start_matches("0X").trim_start_matches('#');
+/// Parses SA-MP `0xRRGGBBAA` color strings (used by 3D Text Labels, GangZones, MapIcons)
+/// or 6-digit `#RRGGBB` strings into `[r, g, b, a]` bytes.
+fn parse_samp_rgba_color(raw: &str) -> Option<[u8; 4]> {
+    let s = raw
+        .trim()
+        .trim_start_matches("0x")
+        .trim_start_matches("0X")
+        .trim_start_matches('#');
     let parsed = u32::from_str_radix(s, 16).ok()?;
     if s.len() <= 6 {
-        Some(0xFF00_0000 | parsed)
+        Some([
+            ((parsed >> 16) & 0xFF) as u8,
+            ((parsed >> 8) & 0xFF) as u8,
+            (parsed & 0xFF) as u8,
+            0xFF,
+        ])
     } else {
-        Some(parsed)
+        Some([
+            ((parsed >> 24) & 0xFF) as u8,
+            ((parsed >> 16) & 0xFF) as u8,
+            ((parsed >> 8) & 0xFF) as u8,
+            (parsed & 0xFF) as u8,
+        ])
+    }
+}
+
+fn rgba_bytes_to_argb(rgba: [u8; 4]) -> u32 {
+    ((rgba[3] as u32) << 24)
+        | ((rgba[0] as u32) << 16)
+        | ((rgba[1] as u32) << 8)
+        | (rgba[2] as u32)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn samp_rgba_color_decodes_rrggbbaa_without_channel_shift() {
+        assert_eq!(parse_samp_rgba_color("0xFFFF00FF"), Some([255, 255, 0, 255]));
+        assert_eq!(parse_samp_rgba_color("0xFF000088"), Some([255, 0, 0, 136]));
+        assert_eq!(parse_samp_rgba_color("#FFE866"), Some([255, 232, 102, 255]));
+        assert_eq!(rgba_bytes_to_argb([255, 255, 0, 255]), 0xFF_FF_FF_00);
     }
 }

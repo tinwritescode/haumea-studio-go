@@ -22,9 +22,9 @@ import {
   WorldInstanceSchema,
   argbToCssRgba,
   argbToHexColor,
-  hexToArgb,
   iplQuatToThreeQuaternion,
   parseSampColorLines,
+  rgbaHexToCssHex,
   sampEulerToThreeQuaternion,
   threeQuaternionToSampEuler,
 } from "../domain";
@@ -1137,7 +1137,7 @@ export function SceneViewport({
       // 3D Text Label billboard sprite
       if (obj.kind === "label") {
         const text = obj.extra.text ?? obj.label ?? "3D Text";
-        const colorHex = argbToHexColor(hexToArgb(obj.extra.color ?? "#ffe866")) ?? "#ffe866";
+        const colorHex = rgbaHexToCssHex(obj.extra.color, "#ffe866");
         const sig = `label|${text}|${colorHex}|${isSelected ? 1 : 0}`;
         let sprite: THREE.Sprite;
         if (existingNode instanceof THREE.Sprite) {
@@ -1215,7 +1215,7 @@ export function SceneViewport({
         const maxY = parseExtraNumber(obj.extra, "max_y", obj.position.y + 10);
         const w = Math.max(1, Math.abs(maxX - minX));
         const d = Math.max(1, Math.abs(maxY - minY));
-        const colHex = argbToHexColor(hexToArgb(obj.extra.color ?? "#34d399")) ?? "#34d399";
+        const colHex = rgbaHexToCssHex(obj.extra.color, "#34d399");
         const sig = `gangzone|${w}|${d}|${colHex}|${isSelected ? 1 : 0}`;
         let gzMesh: THREE.Mesh;
         if (existingNode instanceof THREE.Mesh) {
@@ -1272,7 +1272,7 @@ export function SceneViewport({
         iconMesh.position.set(obj.position.x, obj.position.y, obj.position.z);
         if (iconMesh.userData.materialSig !== sig) {
           disposeObjectResources(iconMesh);
-          const iconColor = argbToHexColor(hexToArgb(obj.extra.color ?? "#facc15")) ?? "#facc15";
+          const iconColor = rgbaHexToCssHex(obj.extra.color, "#facc15");
           iconMesh.geometry = beaconGeoRef.current ?? fallbackGeo;
           iconMesh.material = new THREE.MeshStandardMaterial({
             color: iconColor,

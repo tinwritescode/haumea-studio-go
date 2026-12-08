@@ -4,7 +4,7 @@ use haumea_core::game::{
 use haumea_core::ide::ModelDef;
 use haumea_core::ifp::AnimSummary;
 use haumea_core::ipl::{InteriorEntry, IplInstance};
-use haumea_core::mapcheck::{MapCheckReport, run_map_check, snap_z_for_element};
+use haumea_core::mapcheck::{MapCheckReport, SupportScope, run_map_check, snap_z_for_element};
 use haumea_core::math::{RotationDegrees, Vec3};
 use haumea_core::pawn::{PawnImportReport, export_pawn, parse_map_file, parse_pawn};
 use haumea_core::rw::{
@@ -581,9 +581,14 @@ fn get_scene(state: State<'_, AppState>) -> Result<SceneWithRevision, String> {
 }
 
 #[tauri::command]
-fn check_map(state: State<'_, AppState>) -> Result<MapCheckReport, String> {
-    let guard = state.engine.lock().map_err(|e| e.to_string())?;
-    Ok(run_map_check(&guard.document, guard.game.as_deref()))
+async fn check_map(state: State<'_, AppState>) -> Result<MapCheckReport, String> {
+    let (doc, game) = {
+        let guard = state.engine.lock().map_err(|e| e.to_string())?;
+        (guard.document.clone(), guard.game.clone())
+    };
+    tauri::async_runtime::spawn_blocking(move || run_map_check(&doc, game.as_deref()))
+        .await
+        .map_err(|e| format!("map check task failed: {e}"))
 }
 
 #[tauri::command]
@@ -725,12 +730,29 @@ fn add_element(
     state: State<'_, AppState>,
 ) -> Result<SceneWithRevision, String> {
     mutate_engine(&state.engine, |guard| {
+        let props = extra.unwrap_or_default();
+        let default_interior = if guard.view.interior > 0 {
+            guard.view.interior
+        } else {
+            -1
+        };
+        let scope = SupportScope::new(
+            props
+                .get("world")
+                .and_then(|s| s.parse::<i32>().ok())
+                .unwrap_or(-1),
+            props
+                .get("interior")
+                .and_then(|s| s.parse::<i32>().ok())
+                .unwrap_or(default_interior),
+        );
         if snap.unwrap_or(false)
             && let Some(ref game) = guard.game
             && let Some(snapped_z) = snap_z_for_element(
                 kind,
                 model_id,
                 None,
+                scope,
                 position.x,
                 position.y,
                 position.z,
@@ -743,7 +765,7 @@ fn add_element(
         }
         guard
             .document
-            .add_element(kind, model_id, position, rotation, extra.unwrap_or_default());
+            .add_element(kind, model_id, position, rotation, props);
         guard.bump_scene();
         Ok(snapshot_with_rev(guard))
     })
@@ -778,6 +800,7 @@ fn snap_element_to_ground(id: u64, state: State<'_, AppState>) -> Result<SceneWi
             obj.kind,
             obj.model_id,
             Some(obj.id),
+            SupportScope::new(obj.world_id, obj.interior_id),
             obj.position.x,
             obj.position.y,
             obj.position.z,

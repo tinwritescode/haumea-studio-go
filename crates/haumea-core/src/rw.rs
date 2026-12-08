@@ -697,6 +697,52 @@ pub fn parse_txd(bytes: &[u8]) -> Result<TxdArchive, RwError> {
     Ok(TxdArchive { textures })
 }
 
+/// Fast header-only scan that extracts texture names from a PC TXD archive without decoding
+/// palettes or DXT/BGRA raster buffers.
+pub fn parse_txd_texture_names(bytes: &[u8]) -> Result<Vec<String>, RwError> {
+    let mut cur = Cursor::new(bytes);
+    let (kind, payload, _) = cur.read_chunk()?;
+    if kind != RW_TEXTURE_DICT {
+        return Err(RwError::InvalidChunk(format!(
+            "expected TextureDictionary (0x16), got 0x{kind:X}"
+        )));
+    }
+
+    let mut names = Vec::new();
+    let mut inner = Cursor::new(payload);
+    while inner.remaining() >= 12 {
+        let (child_kind, child_payload, _) = inner.read_chunk()?;
+        if child_kind == RW_TEXTURE_NATIVE
+            && let Ok(name) = parse_texture_native_name(child_payload)
+            && !name.is_empty()
+        {
+            names.push(name);
+        }
+    }
+
+    Ok(names)
+}
+
+fn parse_texture_native_name(payload: &[u8]) -> Result<String, RwError> {
+    let mut cur = Cursor::new(payload);
+    while cur.remaining() >= 12 {
+        let (kind, body, _) = cur.read_chunk()?;
+        if kind != RW_STRUCT {
+            continue;
+        }
+        let mut s = Cursor::new(body);
+        let platform_id = s.read_u32()?;
+        if platform_id != 8 && platform_id != 9 {
+            return Err(RwError::UnsupportedTextureFormat(format!(
+                "non-PC platform id {platform_id}"
+            )));
+        }
+        let _filter_flags = s.read_u32()?;
+        return Ok(read_cstr(s.take(32)?));
+    }
+    Err(RwError::InvalidChunk("TextureNative missing Struct".into()))
+}
+
 fn parse_texture_native(payload: &[u8]) -> Result<DecodedTexture, RwError> {
     let mut cur = Cursor::new(payload);
     while cur.remaining() >= 12 {

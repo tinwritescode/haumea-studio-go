@@ -903,3 +903,326 @@ fn map_check_warns_on_floating_elements_unless_explicitly_exempt() {
         Some("dnce_M_a")
     );
 }
+
+#[test]
+fn pawn_roundtrip_preserves_world_interior_and_stream_distance_across_kinds() {
+    use haumea_core::scene::ElementKind;
+    use std::collections::BTreeMap;
+
+    let mut doc = MapDocument::new("scope_roundtrip", PawnFormat::Streamer);
+
+    let mut actor_extra = BTreeMap::new();
+    actor_extra.insert("world".into(), "7".into());
+    actor_extra.insert("interior".into(), "3".into());
+    actor_extra.insert("stream_distance".into(), "125.5".into());
+    // Empty anim strings must not emit ApplyDynamicActorAnimation
+    actor_extra.insert("anim_lib".into(), "".into());
+    actor_extra.insert("anim_name".into(), "".into());
+    doc.add_element(
+        ElementKind::Actor,
+        105,
+        Vec3::new(10.0, 20.0, 15.0),
+        RotationDegrees::new(0.0, 0.0, 90.0),
+        actor_extra,
+    );
+
+    let mut cp_extra = BTreeMap::new();
+    cp_extra.insert("world".into(), "12".into());
+    cp_extra.insert("interior".into(), "4".into());
+    cp_extra.insert("stream_distance".into(), "140.0".into());
+    cp_extra.insert("size".into(), "2.5".into());
+    doc.add_element(
+        ElementKind::Checkpoint,
+        1317,
+        Vec3::new(30.0, 40.0, 15.0),
+        RotationDegrees::default(),
+        cp_extra,
+    );
+
+    let mut race_extra = BTreeMap::new();
+    race_extra.insert("checkpoint_kind".into(), "race".into());
+    race_extra.insert("race_type".into(), "1".into());
+    race_extra.insert("next_x".into(), "50.0".into());
+    race_extra.insert("next_y".into(), "60.0".into());
+    race_extra.insert("next_z".into(), "15.0".into());
+    race_extra.insert("size".into(), "6.0".into());
+    race_extra.insert("world".into(), "9".into());
+    race_extra.insert("interior".into(), "2".into());
+    race_extra.insert("stream_distance".into(), "350.0".into());
+    doc.add_element(
+        ElementKind::Checkpoint,
+        1317,
+        Vec3::new(40.0, 50.0, 15.0),
+        RotationDegrees::default(),
+        race_extra,
+    );
+
+    let mut label_extra = BTreeMap::new();
+    label_extra.insert("text".into(), "Interior Sign".into());
+    label_extra.insert("color".into(), "0xFFFF00FF".into());
+    label_extra.insert("world".into(), "5".into());
+    label_extra.insert("interior".into(), "6".into());
+    label_extra.insert("draw_distance".into(), "45.0".into());
+    label_extra.insert("stream_distance".into(), "90.0".into());
+    doc.add_element(
+        ElementKind::Label,
+        1239,
+        Vec3::new(60.0, 70.0, 16.0),
+        RotationDegrees::default(),
+        label_extra,
+    );
+
+    let mut icon_extra = BTreeMap::new();
+    icon_extra.insert("icon_type".into(), "52".into());
+    icon_extra.insert("color".into(), "0xFF8800FF".into());
+    icon_extra.insert("world".into(), "8".into());
+    icon_extra.insert("interior".into(), "1".into());
+    icon_extra.insert("stream_distance".into(), "175.0".into());
+    doc.add_element(
+        ElementKind::Mapicon,
+        52,
+        Vec3::new(80.0, 90.0, 15.0),
+        RotationDegrees::default(),
+        icon_extra,
+    );
+
+    let mut pickup_extra = BTreeMap::new();
+    pickup_extra.insert("pickup_type".into(), "2".into());
+    pickup_extra.insert("world".into(), "4".into());
+    pickup_extra.insert("interior".into(), "5".into());
+    pickup_extra.insert("stream_distance".into(), "85.0".into());
+    doc.add_element(
+        ElementKind::Pickup,
+        1240,
+        Vec3::new(90.0, 100.0, 15.0),
+        RotationDegrees::default(),
+        pickup_extra,
+    );
+
+    let mut npc_extra = BTreeMap::new();
+    npc_extra.insert("world".into(), "11".into());
+    npc_extra.insert("interior".into(), "2".into());
+    doc.add_element(
+        ElementKind::Npc,
+        107,
+        Vec3::new(110.0, 120.0, 15.0),
+        RotationDegrees::new(0.0, 0.0, 45.0),
+        npc_extra,
+    );
+
+    let code = export_pawn(&doc);
+    assert!(
+        !code.contains("ApplyDynamicActorAnimation("),
+        "empty anim_lib/anim_name must not emit ApplyDynamicActorAnimation:\n{code}"
+    );
+    let reparsed = parse_pawn("scope_roundtrip", &code).document;
+
+    let actor = reparsed
+        .objects()
+        .iter()
+        .find(|o| o.kind == ElementKind::Actor)
+        .expect("actor");
+    assert_eq!((actor.world_id, actor.interior_id), (7, 3));
+    assert!((actor.stream_distance - 125.5).abs() < 0.05);
+
+    let normal_cp = reparsed
+        .objects()
+        .iter()
+        .find(|o| {
+            o.kind == ElementKind::Checkpoint
+                && o.extra.get("checkpoint_kind").map(String::as_str) == Some("normal")
+        })
+        .expect("normal cp");
+    assert_eq!((normal_cp.world_id, normal_cp.interior_id), (12, 4));
+    assert!((normal_cp.stream_distance - 140.0).abs() < 0.05);
+
+    let race_cp = reparsed
+        .objects()
+        .iter()
+        .find(|o| {
+            o.kind == ElementKind::Checkpoint
+                && o.extra.get("checkpoint_kind").map(String::as_str) == Some("race")
+        })
+        .expect("race cp");
+    assert_eq!((race_cp.world_id, race_cp.interior_id), (9, 2));
+    assert!((race_cp.stream_distance - 350.0).abs() < 0.05);
+
+    let label = reparsed
+        .objects()
+        .iter()
+        .find(|o| o.kind == ElementKind::Label)
+        .expect("label");
+    assert_eq!((label.world_id, label.interior_id), (5, 6));
+    assert!((label.draw_distance - 45.0).abs() < 0.05);
+    assert!((label.stream_distance - 90.0).abs() < 0.05);
+
+    let icon = reparsed
+        .objects()
+        .iter()
+        .find(|o| o.kind == ElementKind::Mapicon)
+        .expect("mapicon");
+    assert_eq!((icon.world_id, icon.interior_id), (8, 1));
+    assert!((icon.stream_distance - 175.0).abs() < 0.05);
+
+    let pickup = reparsed
+        .objects()
+        .iter()
+        .find(|o| o.kind == ElementKind::Pickup)
+        .expect("pickup");
+    assert_eq!((pickup.world_id, pickup.interior_id), (4, 5));
+    assert!((pickup.stream_distance - 85.0).abs() < 0.05);
+
+    let npc = reparsed
+        .objects()
+        .iter()
+        .find(|o| o.kind == ElementKind::Npc)
+        .expect("npc");
+    assert_eq!((npc.world_id, npc.interior_id), (11, 2));
+}
+
+#[test]
+fn grounding_support_respects_world_and_interior_scopes() {
+    use haumea_core::mapcheck::{
+        GroundStatus, SupportScope, evaluate_ground_support, snap_z_for_element,
+    };
+    use haumea_core::scene::ElementKind;
+    use std::collections::BTreeMap;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let script = fixtures_root().join("fixture/make_game.py");
+    assert!(
+        Command::new("python3")
+            .arg(&script)
+            .arg(dir.path())
+            .status()
+            .unwrap()
+            .success()
+    );
+    let mount = GameMount::open(dir.path()).expect("mount");
+    let (gz, _) = mount
+        .ground_z_at(1479.55, -1639.61, 15.0)
+        .expect("synthetic world ground");
+
+    // Place a solid platform (model 4206, which has real collision in make_game.py)
+    // in world=1, interior=0 at +5m above exterior world terrain.
+    let mut doc = MapDocument::new("scope_grounding", PawnFormat::Streamer);
+    let mut plat_extra = BTreeMap::new();
+    plat_extra.insert("world".into(), "1".into());
+    plat_extra.insert("interior".into(), "0".into());
+    let platform_z = gz + 5.0;
+    let platform = doc.add_element(
+        ElementKind::Object,
+        4206,
+        Vec3::new(1479.55, -1639.61, platform_z),
+        RotationDegrees::default(),
+        plat_extra,
+    );
+
+    // Same scope (world=1, interior=0): snapping from above platform MUST land on platform top (> gz + 4.0)
+    let snap_w1 = snap_z_for_element(
+        ElementKind::Actor,
+        105,
+        None,
+        SupportScope::new(1, 0),
+        1479.55,
+        -1639.61,
+        platform_z + 2.0,
+        doc.objects(),
+        doc.removals(),
+        &mount,
+    )
+    .expect("snap_w1");
+    assert!(
+        snap_w1 > gz + 4.0,
+        "world=1 actor must snap onto world=1 platform (> {}), got {snap_w1} (platform_z={})",
+        gz + 4.0,
+        platform.position.z
+    );
+
+    // Different world (world=2, interior=0): actor above platform must NOT be supported by world=1 platform.
+    let mut world2_extra = BTreeMap::new();
+    world2_extra.insert("world".into(), "2".into());
+    world2_extra.insert("interior".into(), "0".into());
+    let actor_w2 = doc.add_element(
+        ElementKind::Actor,
+        105,
+        Vec3::new(1479.55, -1639.61, snap_w1),
+        RotationDegrees::default(),
+        world2_extra,
+    );
+    let eval_w2 = evaluate_ground_support(&actor_w2, doc.objects(), doc.removals(), &mount);
+    assert_eq!(eval_w2.status, GroundStatus::Floating);
+    assert!(
+        eval_w2.support_z.is_some_and(|sz| (sz - gz).abs() < 0.25),
+        "world=2 actor must ignore world=1 platform and fall through to world terrain ({gz}), got {:?}",
+        eval_w2.support_z
+    );
+
+    let snap_w2 = snap_z_for_element(
+        ElementKind::Actor,
+        105,
+        Some(actor_w2.id),
+        SupportScope::new(2, 0),
+        1479.55,
+        -1639.61,
+        snap_w1,
+        doc.objects(),
+        doc.removals(),
+        &mount,
+    )
+    .expect("snap_w2");
+    assert!(
+        (snap_w2 - (gz + 1.0)).abs() < 0.25,
+        "world=2 snap should land on world terrain (~{}), got {snap_w2}",
+        gz + 1.0
+    );
+
+    // Different interior (interior=5): must NOT match exterior interior=0 world geometry or interior=0 platform.
+    let mut int5_extra = BTreeMap::new();
+    int5_extra.insert("world".into(), "1".into());
+    int5_extra.insert("interior".into(), "5".into());
+    let actor_int5 = doc.add_element(
+        ElementKind::Actor,
+        105,
+        Vec3::new(1479.55, -1639.61, gz + 1.0),
+        RotationDegrees::default(),
+        int5_extra,
+    );
+    let eval_int5 = evaluate_ground_support(&actor_int5, doc.objects(), doc.removals(), &mount);
+    assert_eq!(eval_int5.status, GroundStatus::NoGroundBelow);
+    assert_eq!(eval_int5.support_z, None);
+}
+
+#[test]
+fn parse_txd_texture_names_reads_headers_without_decoding_pixels() {
+    use haumea_core::rw::{parse_txd, parse_txd_texture_names};
+
+    // Build a minimal RW TextureDictionary containing one TextureNative whose pixel payload is
+    // truncated/unreadable — header-only name scanning must still succeed without decoding pixels.
+    fn chunk(kind: u32, payload: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(12 + payload.len());
+        out.extend_from_slice(&kind.to_le_bytes());
+        out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        out.extend_from_slice(&0x1803FFFFu32.to_le_bytes());
+        out.extend_from_slice(payload);
+        out
+    }
+
+    let mut tex_struct = Vec::new();
+    tex_struct.extend_from_slice(&9u32.to_le_bytes()); // platform_id = PC D3D9
+    tex_struct.extend_from_slice(&0u32.to_le_bytes()); // filter_flags
+    let mut name_buf = [0u8; 32];
+    name_buf[..10].copy_from_slice(b"brick_wall");
+    tex_struct.extend_from_slice(&name_buf);
+    tex_struct.extend_from_slice(&[0u8; 32]); // mask_name
+    // Intentionally stop before raster fields/pixels so full parse_txd fails while header scan succeeds.
+    let native = chunk(0x0015, &chunk(0x0001, &tex_struct));
+    let txd = chunk(0x0016, &native);
+
+    assert!(
+        parse_txd(&txd).expect("outer dict valid").textures.is_empty(),
+        "full parse_txd should skip entry with missing raster payload"
+    );
+    let names = parse_txd_texture_names(&txd).expect("header-only scan must succeed");
+    assert_eq!(names, vec!["brick_wall".to_string()]);
+}

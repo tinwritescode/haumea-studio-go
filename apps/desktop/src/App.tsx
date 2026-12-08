@@ -311,7 +311,7 @@ export function App() {
       const extra: Record<string, string> = {};
       if (kind === "label") {
         extra.text = "{FFD700}New 3D Text\n{FFFFFF}Edit in Inspector";
-        extra.color = "0xFFFFE866";
+        extra.color = "0xFFE866FF";
       } else if (kind === "checkpoint") {
         extra.size = "2.0";
       } else if (kind === "gangzone") {
@@ -319,7 +319,7 @@ export function App() {
         extra.min_y = String(Math.round(ty - 15));
         extra.max_x = String(Math.round(tx + 15));
         extra.max_y = String(Math.round(ty + 15));
-        extra.color = "0x8034D399";
+        extra.color = "0x34D39980";
       }
       const next = await addElement({
         kind,

@@ -7,8 +7,10 @@ import {
   type TextureCatalogEntry,
   type Vec3,
   argbToHexColor,
+  cssHexToSampRgba,
   hexToArgb,
   isElementExplicitlyFloating,
+  rgbaHexToCssHex,
 } from "../domain";
 
 interface InspectorPanelProps {
@@ -58,6 +60,23 @@ export function InspectorPanel({
   const [removeRadius, setRemoveRadius] = useState("2.0");
 
   const isObjectSelected = selectedObj?.kind === "object";
+  const selectedObjId = selectedObj?.id ?? null;
+  const activeTextSlot =
+    selectedObj?.kind === "object"
+      ? selectedObj.materials.find((m) => m.slot === matSlot && m.kind === "text")
+      : undefined;
+
+  useEffect(() => {
+    if (!activeTextSlot || activeTextSlot.kind !== "text") {
+      return;
+    }
+    setMatText(activeTextSlot.text);
+    setMatFont(activeTextSlot.font_face);
+    setMatFontSize(activeTextSlot.font_size);
+    setMatFontColor(argbToHexColor(activeTextSlot.font_color_argb) ?? "#ffffff");
+    setMatBgColor(argbToHexColor(activeTextSlot.back_color_argb) ?? "#102030");
+  }, [selectedObjId, matSlot, activeTextSlot]);
+
   useEffect(() => {
     if (!tauri || !gameMounted || !isObjectSelected || matTab !== "texture") {
       return;
@@ -316,10 +335,14 @@ export function InspectorPanel({
               <span>Base Color</span>
               <input
                 type="color"
-                value={argbToHexColor(hexToArgb(selectedObj.extra.color ?? "#ffe866")) ?? "#ffe866"}
+                value={rgbaHexToCssHex(selectedObj.extra.color, "#ffe866")}
                 onChange={(e) =>
                   onUpdateProperties(selectedObj.id, {
-                    color: `0x${hexToArgb(e.target.value).toString(16).toUpperCase().padStart(8, "0")}`,
+                    color: cssHexToSampRgba({
+                      hex: e.target.value,
+                      defaultAlphaHex: "FF",
+                      existing: selectedObj.extra.color,
+                    }),
                   })
                 }
               />
@@ -460,10 +483,14 @@ export function InspectorPanel({
               <span>Icon Color</span>
               <input
                 type="color"
-                value={argbToHexColor(hexToArgb(selectedObj.extra.color ?? "#facc15")) ?? "#facc15"}
+                value={rgbaHexToCssHex(selectedObj.extra.color, "#facc15")}
                 onChange={(e) =>
                   onUpdateProperties(selectedObj.id, {
-                    color: `0x${hexToArgb(e.target.value).toString(16).toUpperCase().padStart(8, "0")}`,
+                    color: cssHexToSampRgba({
+                      hex: e.target.value,
+                      defaultAlphaHex: "FF",
+                      existing: selectedObj.extra.color,
+                    }),
                   })
                 }
               />
@@ -502,10 +529,14 @@ export function InspectorPanel({
               <span>Zone Color</span>
               <input
                 type="color"
-                value={argbToHexColor(hexToArgb(selectedObj.extra.color ?? "#34d399")) ?? "#34d399"}
+                value={rgbaHexToCssHex(selectedObj.extra.color, "#34d399")}
                 onChange={(e) =>
                   onUpdateProperties(selectedObj.id, {
-                    color: `0x80${e.target.value.replace(/^#/, "").toUpperCase()}`,
+                    color: cssHexToSampRgba({
+                      hex: e.target.value,
+                      defaultAlphaHex: "80",
+                      existing: selectedObj.extra.color,
+                    }),
                   })
                 }
               />

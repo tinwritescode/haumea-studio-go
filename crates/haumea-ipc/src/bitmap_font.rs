@@ -49,6 +49,11 @@ fn parse_samp_colored_lines(text: &str, default_rgba: [u8; 4]) -> Vec<Vec<Styled
             i += 1;
             continue;
         }
+        if chars[i] == '\\' && i + 1 < chars.len() && chars[i + 1] == 'n' {
+            lines.push(std::mem::take(&mut current));
+            i += 2;
+            continue;
+        }
         if chars[i] == '\n' {
             lines.push(std::mem::take(&mut current));
             i += 1;

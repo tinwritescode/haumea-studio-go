@@ -123,13 +123,41 @@ pub fn element_ground_offset(obj: &PlacedObject, game: &GameMount) -> f64 {
     kind_ground_offset(obj.kind, obj.model_id, game)
 }
 
-/// Finds the highest support surface (world COL or placed object) below `(x, y, ref_z)` and
-/// returns the properly ground-snapped origin Z for `(kind, model_id)`.
+/// Virtual-world and interior scope for grounding support queries.
+/// Negative values (`-1`) mean "all worlds / all interiors" per SA-MP streamer semantics.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SupportScope {
+    pub world_id: i32,
+    pub interior_id: i32,
+}
+
+impl SupportScope {
+    pub const ANY: Self = Self {
+        world_id: -1,
+        interior_id: -1,
+    };
+
+    pub const fn new(world_id: i32, interior_id: i32) -> Self {
+        Self {
+            world_id,
+            interior_id,
+        }
+    }
+}
+
+fn scopes_compatible(a: i32, b: i32) -> bool {
+    a < 0 || b < 0 || a == b
+}
+
+/// Finds the highest support surface (world COL or placed object) below `(x, y, ref_z)` within a
+/// compatible world/interior scope and returns the properly ground-snapped origin Z for
+/// `(kind, model_id)`.
 #[allow(clippy::too_many_arguments)]
 pub fn snap_z_for_element(
     kind: ElementKind,
     model_id: i32,
     exclude_id: Option<u64>,
+    scope: SupportScope,
     x: f64,
     y: f64,
     ref_z: f64,
@@ -139,7 +167,17 @@ pub fn snap_z_for_element(
 ) -> Option<f64> {
     let offset = kind_ground_offset(kind, model_id, game);
     let bottom_z = ref_z - offset;
-    let support_z = find_support_surface_z(x, y, bottom_z, ref_z, exclude_id, all_objects, removals, game)?;
+    let support_z = find_support_surface_z(
+        x,
+        y,
+        bottom_z,
+        ref_z,
+        exclude_id,
+        scope,
+        all_objects,
+        removals,
+        game,
+    )?;
     Some(support_z + offset)
 }
 
@@ -150,6 +188,7 @@ fn find_support_surface_z(
     bottom_z: f64,
     ref_z: f64,
     exclude_id: Option<u64>,
+    scope: SupportScope,
     all_objects: &[PlacedObject],
     removals: &[RemovedBuilding],
     game: &GameMount,
@@ -160,20 +199,28 @@ fn find_support_surface_z(
     let probe_bottom = bottom_z - 120.0;
     let ray_start = Vec3::new(x, y, probe_top);
     let ray_end = Vec3::new(x, y, probe_bottom);
+    let world_interior = (scope.interior_id >= 0).then_some(scope.interior_id);
 
     let mut best_support_z: Option<f64> = None;
 
-    if let Some(hit) = game.raycast_world_filtered(ray_start, ray_end, removals, None) {
+    if let Some(hit) = game.raycast_world_filtered(ray_start, ray_end, removals, world_interior) {
         best_support_z = Some(hit.hit.point.z);
-    } else if let Some((gz, _)) = game.ground_z_at_filtered(x, y, ref_z, removals) {
+    } else if let Some((gz, _)) =
+        game.ground_z_at_filtered_in_interior(x, y, ref_z, removals, world_interior)
+    {
         best_support_z = Some(gz);
     }
 
-    // Check other placed objects (tables, custom platforms, floors)
+    // Check other placed objects (tables, custom platforms, floors) in a compatible scope
     let dir = Vec3::new(0.0, 0.0, -1.0);
     let max_t = probe_top - probe_bottom;
     for other in all_objects {
         if Some(other.id) == exclude_id || other.kind != ElementKind::Object {
+            continue;
+        }
+        if !scopes_compatible(scope.world_id, other.world_id)
+            || !scopes_compatible(scope.interior_id, other.interior_id)
+        {
             continue;
         }
         if (other.position.x - x).abs() > 35.0 || (other.position.y - y).abs() > 35.0 {
@@ -217,12 +264,14 @@ pub fn evaluate_ground_support(
 
     let offset = element_ground_offset(obj, game);
     let bottom_z = obj.position.z - offset;
+    let scope = SupportScope::new(obj.world_id, obj.interior_id);
     let Some(support_z) = find_support_surface_z(
         obj.position.x,
         obj.position.y,
         bottom_z,
         obj.position.z,
         Some(obj.id),
+        scope,
         all_objects,
         removals,
         game,

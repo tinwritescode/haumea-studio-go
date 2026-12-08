@@ -4,7 +4,9 @@ use crate::ifp::{AnimSummary, IfpAnimation, IfpError, IfpLibrary, parse_ifp};
 use crate::img::{ImgArchive, ImgError};
 use crate::ipl::{InteriorEntry, IplInstance, parse_binary_ipl, parse_ipl_enex, parse_text_ipl};
 use crate::math::{Vec3, rw_quat_to_basis};
-use crate::rw::{DecodedTexture, DffGeometry, DffModel, RwError, parse_dff, parse_txd};
+use crate::rw::{
+    DecodedTexture, DffGeometry, DffModel, RwError, parse_dff, parse_txd, parse_txd_texture_names,
+};
 use crate::scene::RemovedBuilding;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -688,18 +690,18 @@ impl GameMount {
                     _ => continue,
                 }
             };
-            let Ok(txd) = parse_txd(&bytes) else {
+            let Ok(tex_names) = parse_txd_texture_names(&bytes) else {
                 continue;
             };
-            for tex in txd.textures {
+            for tex_name in tex_names {
                 if q.is_empty()
-                    || tex.name.to_ascii_lowercase().contains(&q)
+                    || tex_name.to_ascii_lowercase().contains(&q)
                     || txd_lower.contains(&q)
                 {
                     results.push(TextureCatalogEntry {
                         model: model_id,
                         txd: txd_lower.clone(),
-                        texture: tex.name,
+                        texture: tex_name,
                         samp: model_id >= 18631,
                         custom: model_id < 0,
                         tstudio_index: 0,
@@ -863,14 +865,27 @@ impl GameMount {
         ref_z: f64,
         removals: &[RemovedBuilding],
     ) -> Option<(f64, Vec3)> {
+        self.ground_z_at_filtered_in_interior(x, y, ref_z, removals, None)
+    }
+
+    pub fn ground_z_at_filtered_in_interior(
+        &self,
+        x: f64,
+        y: f64,
+        ref_z: f64,
+        removals: &[RemovedBuilding],
+        interior_filter: Option<i32>,
+    ) -> Option<(f64, Vec3)> {
         let local_top = Vec3::new(x, y, ref_z + 1.5);
         let local_bottom = Vec3::new(x, y, ref_z - 25.0);
-        if let Some(hit) = self.raycast_world_filtered(local_top, local_bottom, removals, None) {
+        if let Some(hit) =
+            self.raycast_world_filtered(local_top, local_bottom, removals, interior_filter)
+        {
             return Some((hit.hit.point.z, hit.hit.normal));
         }
         let top = Vec3::new(x, y, ref_z + 50.0);
         let bottom = Vec3::new(x, y, ref_z - 200.0);
-        self.raycast_world_filtered(top, bottom, removals, None)
+        self.raycast_world_filtered(top, bottom, removals, interior_filter)
             .map(|w| (w.hit.point.z, w.hit.normal))
     }
 

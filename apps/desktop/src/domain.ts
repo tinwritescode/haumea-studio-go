@@ -533,7 +533,7 @@ export function argbToCssRgba(argb: number): string {
   return `rgba(${r}, ${g}, ${b}, ${a.toFixed(3)})`;
 }
 
-/** Converts CSS `#rrggbb` to SA-MP `0xFFRRGGBB`. */
+/** Converts CSS `#rrggbb` to SA-MP `0xFFRRGGBB` (`0xAARRGGBB`, for ObjectMaterial/MaterialText). */
 export function hexToArgb(hex: string): number {
   const clean = hex.trim().replace(/^#/, "").replace(/^0x/i, "");
   const rgb = Number.parseInt(clean, 16);
@@ -542,6 +542,42 @@ export function hexToArgb(hex: string): number {
     return (0xff000000 | (rgb & 0xffffff)) >>> 0;
   }
   return rgb >>> 0;
+}
+
+/**
+ * Extracts CSS `#rrggbb` from a SA-MP `0xRRGGBBAA` color string (used by 3D Text Labels,
+ * GangZones, and MapIcons) or a 6-digit `#rrggbb` string.
+ */
+export function rgbaHexToCssHex(raw: string | undefined, fallback: string): string {
+  if (!raw) return fallback;
+  const clean = raw.trim().replace(/^#/, "").replace(/^0x/i, "");
+  if (!/^[0-9a-fA-F]{6,8}$/.test(clean)) return fallback;
+  if (clean.length === 6) {
+    return `#${clean.toLowerCase()}`;
+  }
+  const padded = clean.padStart(8, "0");
+  return `#${padded.slice(0, 6).toLowerCase()}`;
+}
+
+/**
+ * Serializes CSS `#rrggbb` to SA-MP `0xRRGGBBAA`, preserving an existing 8-digit alpha byte when
+ * provided (otherwise using `defaultAlphaHex`, e.g. `"FF"` for labels/icons or `"80"` for gangzones).
+ */
+export function cssHexToSampRgba(params: {
+  hex: string;
+  defaultAlphaHex: string;
+  existing?: string;
+}): string {
+  const rgbClean = params.hex.trim().replace(/^#/, "").replace(/^0x/i, "").slice(0, 6).toUpperCase();
+  const rgb = /^[0-9A-F]{6}$/.test(rgbClean) ? rgbClean : "FFFFFF";
+  let alpha = params.defaultAlphaHex.trim().toUpperCase().padStart(2, "0").slice(-2);
+  if (params.existing) {
+    const prev = params.existing.trim().replace(/^#/, "").replace(/^0x/i, "");
+    if (/^[0-9a-fA-F]{8}$/.test(prev)) {
+      alpha = prev.slice(6, 8).toUpperCase();
+    }
+  }
+  return `0x${rgb}${alpha}`;
 }
 
 /** Returns the default GTA SA / SA-MP model ID for each element kind (exhaustive). */

@@ -7,7 +7,7 @@ use crate::state::EngineState;
 use haumea_core::col::ray_aabb;
 use haumea_core::game::{GameMount, read_text_lossy};
 use haumea_core::mapcheck::{
-    BURIED_THRESHOLD_M, FLOATING_THRESHOLD_M, GroundStatus, element_ground_offset,
+    BURIED_THRESHOLD_M, FLOATING_THRESHOLD_M, GroundStatus, SupportScope, element_ground_offset,
     evaluate_ground_support, run_map_check, snap_z_for_element,
 };
 use haumea_core::math::{RotationDegrees, Vec3, rotation_degrees_to_basis};
@@ -296,12 +296,22 @@ fn resolve_model_arg(state: &EngineState, raw: &str, default_model: i32) -> i32 
         .unwrap_or(default_model)
 }
 
+fn default_placement_scope(state: &EngineState) -> SupportScope {
+    let interior_id = if state.view.interior > 0 {
+        state.view.interior
+    } else {
+        -1
+    };
+    SupportScope::new(-1, interior_id)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn resolve_ground_z(
     state: &EngineState,
     kind: ElementKind,
     model_id: i32,
     exclude_id: Option<u64>,
+    scope: SupportScope,
     x: f64,
     y: f64,
     z: f64,
@@ -315,6 +325,7 @@ fn resolve_ground_z(
             kind,
             model_id,
             exclude_id,
+            scope,
             x,
             y,
             z,
@@ -1117,7 +1128,17 @@ pub fn handle_command(
             let z_in = parse_f64_arg(fields, 3, 0.0);
             let heading = parse_f64_arg(fields, 4, 0.0);
             let snap = parse_bool_flag(fields[5]);
-            let (z, _) = resolve_ground_z(state, ElementKind::Object, model_id, None, x, y, z_in, snap);
+            let (z, _) = resolve_ground_z(
+                state,
+                ElementKind::Object,
+                model_id,
+                None,
+                default_placement_scope(state),
+                x,
+                y,
+                z_in,
+                snap,
+            );
             let placed = state.document.add_object(
                 model_id,
                 Vec3::new(x, y, z),
@@ -1166,8 +1187,19 @@ pub fn handle_command(
             let z_in = parse_f64_arg(fields, 4, 0.0);
             let heading = parse_f64_arg(fields, 5, 0.0);
             let snap = parse_bool_flag(fields[6]);
-            let (z, _) = resolve_ground_z(state, kind, model_id, None, x, y, z_in, snap);
             let props = parse_kv(fields.get(7..).unwrap_or(&[]));
+            let default_scope = default_placement_scope(state);
+            let scope = SupportScope::new(
+                props
+                    .get("world")
+                    .and_then(|s| s.parse::<i32>().ok())
+                    .unwrap_or(default_scope.world_id),
+                props
+                    .get("interior")
+                    .and_then(|s| s.parse::<i32>().ok())
+                    .unwrap_or(default_scope.interior_id),
+            );
+            let (z, _) = resolve_ground_z(state, kind, model_id, None, scope, x, y, z_in, snap);
             let placed = state.document.add_element(
                 kind,
                 model_id,
@@ -1204,7 +1236,17 @@ pub fn handle_command(
                 let z_in = cols[3].parse::<f64>().unwrap_or(0.0);
                 let heading = cols[4].parse::<f64>().unwrap_or(0.0);
                 let snap = parse_bool_flag(cols[5]);
-                let (z, _) = resolve_ground_z(state, ElementKind::Object, model_id, None, x, y, z_in, snap);
+                let (z, _) = resolve_ground_z(
+                state,
+                ElementKind::Object,
+                model_id,
+                None,
+                default_placement_scope(state),
+                x,
+                y,
+                z_in,
+                snap,
+            );
                 let placed = state.document.add_object(
                     model_id,
                     Vec3::new(x, y, z),
@@ -1241,6 +1283,7 @@ pub fn handle_command(
                 existing.kind,
                 existing.model_id,
                 Some(existing.id),
+                SupportScope::new(existing.world_id, existing.interior_id),
                 x,
                 y,
                 z_in,
@@ -2359,7 +2402,17 @@ pub fn handle_command(
             let z_in = parse_f64_arg(fields, 3, 0.0);
             let heading = parse_f64_arg(fields, 4, 0.0);
             let snap = fields.get(5).is_some_and(|s| parse_bool_flag(s));
-            let (z, snap_resolved) = resolve_ground_z(state, ElementKind::Object, model_id, None, x, y, z_in, snap);
+            let (z, snap_resolved) = resolve_ground_z(
+                state,
+                ElementKind::Object,
+                model_id,
+                None,
+                default_placement_scope(state),
+                x,
+                y,
+                z_in,
+                snap,
+            );
             ok_envelope(
                 state,
                 req_id,
@@ -2386,17 +2439,17 @@ pub fn handle_command(
             let Some(obj) = state.document.objects().iter().find(|o| o.id == id).cloned() else {
                 return err_envelope(state, req_id, format!("instance not found: {id}"));
             };
-            let (new_z, _) =
-                resolve_ground_z(
-                    state,
-                    obj.kind,
-                    obj.model_id,
-                    Some(obj.id),
-                    obj.position.x,
-                    obj.position.y,
-                    obj.position.z,
-                    true,
-                );
+            let (new_z, _) = resolve_ground_z(
+                state,
+                obj.kind,
+                obj.model_id,
+                Some(obj.id),
+                SupportScope::new(obj.world_id, obj.interior_id),
+                obj.position.x,
+                obj.position.y,
+                obj.position.z,
+                true,
+            );
             let new_pos = Vec3::new(obj.position.x, obj.position.y, new_z);
             let _ = state.document.update_transform(id, new_pos, obj.rotation);
             state.bump_scene();

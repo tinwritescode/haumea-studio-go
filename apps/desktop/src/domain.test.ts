@@ -4,12 +4,14 @@ import {
   SceneSnapshotSchema,
   argbToCssRgba,
   argbToHexColor,
+  cssHexToSampRgba,
   decodeHm3dMesh,
   decodeHm3mMesh,
   decodeHmtxTexture,
   hexToArgb,
   iplQuatToThreeQuaternion,
   parseSampColorLines,
+  rgbaHexToCssHex,
   sampEulerToThreeQuaternion,
   threeQuaternionToSampEuler,
 } from "./domain";
@@ -148,5 +150,19 @@ describe("Boundary validation & helpers", () => {
       viewport: [1280, 720],
     });
     expect(cam.camera_revision).toBe(3);
+  });
+
+  it("handles SA-MP 0xRRGGBBAA colors without channel shifts", () => {
+    // Yellow 3DTextLabel (hv_native.pwn) and translucent red GangZone
+    expect(rgbaHexToCssHex("0xFFFF00FF", "#ffffff")).toBe("#ffff00");
+    expect(rgbaHexToCssHex("0xFF000088", "#ffffff")).toBe("#ff0000");
+    expect(rgbaHexToCssHex("#34D399", "#ffffff")).toBe("#34d399");
+    expect(rgbaHexToCssHex(undefined, "#ffe866")).toBe("#ffe866");
+    expect(
+      cssHexToSampRgba({ hex: "#ff0000", defaultAlphaHex: "FF" }),
+    ).toBe("0xFF0000FF");
+    expect(
+      cssHexToSampRgba({ hex: "#ff0000", defaultAlphaHex: "80", existing: "0x00FF0066" }),
+    ).toBe("0xFF000066");
   });
 });
