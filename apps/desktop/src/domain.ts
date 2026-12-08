@@ -98,6 +98,68 @@ export const GameSummarySchema = z.object({
   col_count: z.number().int().nonnegative().default(0),
   interior_count: z.number().int().nonnegative().default(0),
   has_samp_assets: z.boolean(),
+  custom_model_count: z.number().int().nonnegative().default(0),
+  anim_library_count: z.number().int().nonnegative().default(0),
+  mount_epoch: z.number().int().nonnegative().default(0),
+});
+
+export const CameraStateSchema = z.object({
+  camera_revision: z.number().int().nonnegative().default(0),
+  position: z.tuple([z.number(), z.number(), z.number()]),
+  target: z.tuple([z.number(), z.number(), z.number()]),
+  up: z.tuple([z.number(), z.number(), z.number()]),
+  fov: z.number(),
+  viewport: z.tuple([z.number(), z.number()]),
+});
+
+export const EnvironmentStateSchema = z.object({
+  hour: z.number().int().min(0).max(23),
+  minute: z.number().int().min(0).max(59),
+  weather_a: z.number().int().nonnegative(),
+  weather_b: z.number().int().nonnegative(),
+  blend: z.number(),
+});
+
+export const ViewSettingsSchema = z.object({
+  all_hours: z.boolean(),
+  all_interiors: z.boolean(),
+  interior: z.number().int(),
+  collision: z.boolean(),
+  radar_art_3d: z.boolean(),
+});
+
+export const InteriorEntrySchema = z.object({
+  index: z.number().int().nonnegative(),
+  key: z.string(),
+  name: z.string(),
+  interior: z.number().int(),
+  position: Vec3Schema,
+  angle: z.number(),
+});
+
+export const TextureCatalogEntrySchema = z.object({
+  model: z.number().int(),
+  txd: z.string(),
+  texture: z.string(),
+  samp: z.boolean(),
+  custom: z.boolean(),
+  tstudio_index: z.number().int().nonnegative().default(0),
+});
+
+export const AnimSummarySchema = z.object({
+  library: z.string(),
+  name: z.string(),
+  duration: z.number(),
+  bone_count: z.number().int().nonnegative(),
+});
+
+export const WorldInstanceSchema = z.object({
+  world_index: z.number().int().nonnegative().default(0),
+  model_id: z.number(),
+  model_name: z.string(),
+  interior: z.number(),
+  position: Vec3Schema,
+  rotation: z.object({ x: z.number(), y: z.number(), z: z.number(), w: z.number() }),
 });
 
 export const MapCheckItemSchema = z.object({
@@ -157,6 +219,14 @@ export type PlacedObject = z.infer<typeof PlacedObjectSchema>;
 export type RemovedBuilding = z.infer<typeof RemovedBuildingSchema>;
 export type SceneSnapshot = z.infer<typeof SceneSnapshotSchema>;
 export type GameSummary = z.infer<typeof GameSummarySchema>;
+export type CameraState = z.infer<typeof CameraStateSchema>;
+export type EnvironmentState = z.infer<typeof EnvironmentStateSchema>;
+export type ViewSettings = z.infer<typeof ViewSettingsSchema>;
+export type InteriorEntry = z.infer<typeof InteriorEntrySchema>;
+export type TextureCatalogEntry = z.infer<typeof TextureCatalogEntrySchema>;
+export type AnimSummary = z.infer<typeof AnimSummarySchema>;
+export type WorldInstance = z.infer<typeof WorldInstanceSchema>;
+export type ModelCategory = "all" | "object" | "ped" | "vehicle" | "samp" | "custom";
 export type MapCheckReport = z.infer<typeof MapCheckReportSchema>;
 export type ModelDef = z.infer<typeof ModelDefSchema>;
 export type PawnImportReport = z.infer<typeof PawnImportReportSchema>;
@@ -461,4 +531,145 @@ export function argbToCssRgba(argb: number): string {
   const g = (argb >>> 8) & 0xff;
   const b = argb & 0xff;
   return `rgba(${r}, ${g}, ${b}, ${a.toFixed(3)})`;
+}
+
+/** Converts CSS `#rrggbb` to SA-MP `0xFFRRGGBB` (`0xAARRGGBB`, for ObjectMaterial/MaterialText). */
+export function hexToArgb(hex: string): number {
+  const clean = hex.trim().replace(/^#/, "").replace(/^0x/i, "");
+  const rgb = Number.parseInt(clean, 16);
+  if (Number.isNaN(rgb)) return 0xffffffff;
+  if (clean.length <= 6) {
+    return (0xff000000 | (rgb & 0xffffff)) >>> 0;
+  }
+  return rgb >>> 0;
+}
+
+/**
+ * Extracts CSS `#rrggbb` from a SA-MP `0xRRGGBBAA` color string (used by 3D Text Labels,
+ * GangZones, and MapIcons) or a 6-digit `#rrggbb` string.
+ */
+export function rgbaHexToCssHex(raw: string | undefined, fallback: string): string {
+  if (!raw) return fallback;
+  const clean = raw.trim().replace(/^#/, "").replace(/^0x/i, "");
+  if (!/^[0-9a-fA-F]{6,8}$/.test(clean)) return fallback;
+  if (clean.length === 6) {
+    return `#${clean.toLowerCase()}`;
+  }
+  const padded = clean.padStart(8, "0");
+  return `#${padded.slice(0, 6).toLowerCase()}`;
+}
+
+/**
+ * Serializes CSS `#rrggbb` to SA-MP `0xRRGGBBAA`, preserving an existing 8-digit alpha byte when
+ * provided (otherwise using `defaultAlphaHex`, e.g. `"FF"` for labels/icons or `"80"` for gangzones).
+ */
+export function cssHexToSampRgba(params: {
+  hex: string;
+  defaultAlphaHex: string;
+  existing?: string;
+}): string {
+  const rgbClean = params.hex.trim().replace(/^#/, "").replace(/^0x/i, "").slice(0, 6).toUpperCase();
+  const rgb = /^[0-9A-F]{6}$/.test(rgbClean) ? rgbClean : "FFFFFF";
+  let alpha = params.defaultAlphaHex.trim().toUpperCase().padStart(2, "0").slice(-2);
+  if (params.existing) {
+    const prev = params.existing.trim().replace(/^#/, "").replace(/^0x/i, "");
+    if (/^[0-9a-fA-F]{8}$/.test(prev)) {
+      alpha = prev.slice(6, 8).toUpperCase();
+    }
+  }
+  return `0x${rgb}${alpha}`;
+}
+
+/** Returns the default GTA SA / SA-MP model ID for each element kind (exhaustive). */
+export function defaultModelForKind(kind: ElementKind): number {
+  switch (kind) {
+    case "object":
+      return 19353;
+    case "vehicle":
+      return 411;
+    case "actor":
+      return 105;
+    case "npc":
+      return 280;
+    case "pickup":
+      return 1240;
+    case "checkpoint":
+      return 1317;
+    case "mapicon":
+      return 52;
+    case "label":
+      return 1239;
+    case "pathpoint":
+      return 1318;
+    case "sound":
+      return 2232;
+    case "class":
+      return 0;
+    case "gangzone":
+    case "area":
+      return 0;
+    default: {
+      const _exhaustive: never = kind;
+      return _exhaustive;
+    }
+  }
+}
+
+/** Matches Rust `haumea_core::mapcheck::is_explicitly_floating`. */
+export function isElementExplicitlyFloating(obj: PlacedObject): boolean {
+  const af = obj.extra.allow_floating?.trim().toLowerCase();
+  if (af === "1" || af === "true" || af === "yes" || af === "on") {
+    return true;
+  }
+  const gr = obj.extra.grounded?.trim().toLowerCase();
+  if (gr === "0" || gr === "false" || gr === "no" || gr === "off") {
+    return true;
+  }
+  return false;
+}
+
+/** Parses a numeric string preserving `0` and falling back only when blank or non-finite. */
+export function parseFiniteFloat(raw: string | undefined, fallback: number): number {
+  if (raw === undefined || raw.trim() === "") return fallback;
+  const n = Number.parseFloat(raw);
+  return Number.isFinite(n) ? n : fallback;
+}
+
+export interface SampTextSegment {
+  text: string;
+  color: string;
+}
+
+/**
+ * Parses SA-MP multiline text containing inline `{RRGGBB}` color codes into styled segments per line.
+ */
+export function parseSampColorLines(raw: string, defaultHex = "#ffffff"): SampTextSegment[][] {
+  const normalized = raw.replace(/\r\n/g, "\n").replace(/\\n/g, "\n");
+  const lines = normalized.split("\n");
+  let activeColor = defaultHex;
+  const out: SampTextSegment[][] = [];
+  const tagRe = /\{([0-9a-fA-F]{6})\}/g;
+
+  for (const line of lines) {
+    const segs: SampTextSegment[] = [];
+    let lastIdx = 0;
+    tagRe.lastIndex = 0;
+    let match = tagRe.exec(line);
+    while (match !== null) {
+      if (match.index > lastIdx) {
+        segs.push({ text: line.slice(lastIdx, match.index), color: activeColor });
+      }
+      activeColor = `#${match[1] ?? "ffffff"}`;
+      lastIdx = match.index + match[0].length;
+      match = tagRe.exec(line);
+    }
+    if (lastIdx < line.length) {
+      segs.push({ text: line.slice(lastIdx), color: activeColor });
+    }
+    if (segs.length === 0) {
+      segs.push({ text: "", color: activeColor });
+    }
+    out.push(segs);
+  }
+  return out;
 }

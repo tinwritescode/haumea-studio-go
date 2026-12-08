@@ -187,6 +187,13 @@ pub fn parse_pawn(map_name: &str, source: &str) -> PawnParseOutput {
         || source.contains("CreateDynamicPickup")
         || source.contains("CreateDynamicActor")
         || source.contains("CreateDynamic3DTextLabel")
+        || source.contains("CreateDynamicMapIcon")
+        || source.contains("CreateDynamicCircle")
+        || source.contains("CreateDynamicCylinder")
+        || source.contains("CreateDynamicSphere")
+        || source.contains("CreateDynamicRectangle")
+        || source.contains("CreateDynamicCuboid")
+        || source.contains("CreateDynamicCube")
         || source.contains("#include <streamer>");
 
     let mut document = MapDocument::new(
@@ -212,6 +219,7 @@ pub fn parse_pawn(map_name: &str, source: &str) -> PawnParseOutput {
             continue;
         };
         let args = split_call_args(args_str);
+        let count_before = document.objects().len();
 
         match func_name {
             "CreateObject" | "CreatePlayerObject" => {
@@ -373,7 +381,19 @@ pub fn parse_pawn(map_name: &str, source: &str) -> PawnParseOutput {
                     let mut extra = BTreeMap::new();
                     extra.insert("pickup_type".into(), ptype.to_string());
                     let world_id = args.get(5).and_then(|s| parse_i32(s)).unwrap_or(-1);
-                    let interior_id = args.get(6).and_then(|s| parse_i32(s)).unwrap_or(-1);
+                    let interior_id = if func_name == "CreateDynamicPickup" {
+                        args.get(6).and_then(|s| parse_i32(s)).unwrap_or(-1)
+                    } else {
+                        -1
+                    };
+                    let stream_distance = if func_name == "CreateDynamicPickup" {
+                        args.get(8)
+                            .and_then(|s| parse_f64(s))
+                            .map(|v| v as f32)
+                            .unwrap_or(200.0)
+                    } else {
+                        100.0
+                    };
                     let id = document.insert_imported_object(PlacedObject {
                         id: 0,
                         kind: ElementKind::Pickup,
@@ -381,8 +401,8 @@ pub fn parse_pawn(map_name: &str, source: &str) -> PawnParseOutput {
                         position: Vec3::new(x, y, z),
                         rotation: RotationDegrees::default(),
                         source_degrees: None,
-                        draw_distance: 100.0,
-                        stream_distance: 100.0,
+                        draw_distance: stream_distance,
+                        stream_distance,
                         world_id,
                         interior_id,
                         label,
@@ -411,6 +431,23 @@ pub fn parse_pawn(map_name: &str, source: &str) -> PawnParseOutput {
                     let mut extra = BTreeMap::new();
                     extra.insert("text".into(), text);
                     extra.insert("color".into(), format!("0x{color:08X}"));
+                    let (world_id, interior_id, stream_distance) =
+                        if func_name == "CreateDynamic3DTextLabel" {
+                            (
+                                args.get(9).and_then(|s| parse_i32(s)).unwrap_or(-1),
+                                args.get(10).and_then(|s| parse_i32(s)).unwrap_or(-1),
+                                args.get(12)
+                                    .and_then(|s| parse_f64(s))
+                                    .map(|v| v as f32)
+                                    .unwrap_or(200.0),
+                            )
+                        } else {
+                            (
+                                args.get(6).and_then(|s| parse_i32(s)).unwrap_or(-1),
+                                -1,
+                                dd as f32,
+                            )
+                        };
                     let id = document.insert_imported_object(PlacedObject {
                         id: 0,
                         kind: ElementKind::Label,
@@ -419,9 +456,9 @@ pub fn parse_pawn(map_name: &str, source: &str) -> PawnParseOutput {
                         rotation: RotationDegrees::default(),
                         source_degrees: None,
                         draw_distance: dd as f32,
-                        stream_distance: dd as f32,
-                        world_id: -1,
-                        interior_id: -1,
+                        stream_distance,
+                        world_id,
+                        interior_id,
                         label,
                         group,
                         materials: Vec::new(),
@@ -446,6 +483,25 @@ pub fn parse_pawn(map_name: &str, source: &str) -> PawnParseOutput {
                     let (label, group) = parse_comment_meta(comment_part);
                     let mut extra = BTreeMap::new();
                     extra.insert("skin".into(), skin.to_string());
+                    let is_dynamic = func_name == "CreateDynamicActor";
+                    let world_id = if is_dynamic {
+                        args.get(7).and_then(|s| parse_i32(s)).unwrap_or(-1)
+                    } else {
+                        0
+                    };
+                    let interior_id = if is_dynamic {
+                        args.get(8).and_then(|s| parse_i32(s)).unwrap_or(-1)
+                    } else {
+                        -1
+                    };
+                    let stream_distance = if is_dynamic {
+                        args.get(10)
+                            .and_then(|s| parse_f64(s))
+                            .map(|v| v as f32)
+                            .unwrap_or(200.0)
+                    } else {
+                        200.0
+                    };
                     let id = document.insert_imported_object(PlacedObject {
                         id: 0,
                         kind: ElementKind::Actor,
@@ -453,10 +509,10 @@ pub fn parse_pawn(map_name: &str, source: &str) -> PawnParseOutput {
                         position: Vec3::new(x, y, z),
                         rotation: RotationDegrees::new(0.0, 0.0, angle),
                         source_degrees: Some([0.0, 0.0, angle]),
-                        draw_distance: 200.0,
-                        stream_distance: 200.0,
-                        world_id: 0,
-                        interior_id: -1,
+                        draw_distance: stream_distance,
+                        stream_distance,
+                        world_id,
+                        interior_id,
                         label,
                         group,
                         materials: Vec::new(),
@@ -466,6 +522,15 @@ pub fn parse_pawn(map_name: &str, source: &str) -> PawnParseOutput {
                         var_bindings.insert(var.to_string(), id);
                     }
                     report.objects_imported += 1;
+                }
+            }
+            "SetActorVirtualWorld" => {
+                if args.len() >= 2
+                    && let (Some(&id), Some(vw)) =
+                        (var_bindings.get(args[0].trim()), parse_i32(args[1]))
+                    && let Some(obj) = document.objects_mut().iter_mut().find(|o| o.id == id)
+                {
+                    obj.world_id = vw;
                 }
             }
             "ApplyActorAnimation" | "ApplyDynamicActorAnimation" => {
@@ -582,6 +647,26 @@ pub fn parse_pawn(map_name: &str, source: &str) -> PawnParseOutput {
                     if let Some(col) = args.get(type_i + 1).and_then(|s| parse_u32(s)) {
                         extra.insert("color".into(), format!("0x{col:08X}"));
                     }
+                    let (label, group) = parse_comment_meta(comment_part);
+                    let is_dynamic = func_name == "CreateDynamicMapIcon";
+                    let world_id = if is_dynamic {
+                        args.get(5).and_then(|s| parse_i32(s)).unwrap_or(-1)
+                    } else {
+                        -1
+                    };
+                    let interior_id = if is_dynamic {
+                        args.get(6).and_then(|s| parse_i32(s)).unwrap_or(-1)
+                    } else {
+                        -1
+                    };
+                    let stream_distance = if is_dynamic {
+                        args.get(8)
+                            .and_then(|s| parse_f64(s))
+                            .map(|v| v as f32)
+                            .unwrap_or(200.0)
+                    } else {
+                        200.0
+                    };
                     document.insert_imported_object(PlacedObject {
                         id: 0,
                         kind: ElementKind::Mapicon,
@@ -589,12 +674,12 @@ pub fn parse_pawn(map_name: &str, source: &str) -> PawnParseOutput {
                         position: Vec3::new(x, y, z),
                         rotation: RotationDegrees::default(),
                         source_degrees: None,
-                        draw_distance: 200.0,
-                        stream_distance: 200.0,
-                        world_id: -1,
-                        interior_id: -1,
-                        label: None,
-                        group: None,
+                        draw_distance: stream_distance,
+                        stream_distance,
+                        world_id,
+                        interior_id,
+                        label,
+                        group,
                         materials: Vec::new(),
                         extra,
                     });
@@ -633,6 +718,25 @@ pub fn parse_pawn(map_name: &str, source: &str) -> PawnParseOutput {
                         extra.insert("next_y".into(), args[5].to_string());
                         extra.insert("next_z".into(), args[6].to_string());
                     }
+                    let (world_id, interior_id, stream_distance) = if is_race {
+                        (
+                            args.get(8).and_then(|s| parse_i32(s)).unwrap_or(-1),
+                            args.get(9).and_then(|s| parse_i32(s)).unwrap_or(-1),
+                            args.get(11)
+                                .and_then(|s| parse_f64(s))
+                                .map(|v| v as f32)
+                                .unwrap_or(200.0),
+                        )
+                    } else {
+                        (
+                            args.get(4).and_then(|s| parse_i32(s)).unwrap_or(-1),
+                            args.get(5).and_then(|s| parse_i32(s)).unwrap_or(-1),
+                            args.get(7)
+                                .and_then(|s| parse_f64(s))
+                                .map(|v| v as f32)
+                                .unwrap_or(200.0),
+                        )
+                    };
                     let (comment_label, group) = parse_comment_meta(comment_part);
                     document.insert_imported_object(PlacedObject {
                         id: 0,
@@ -642,9 +746,9 @@ pub fn parse_pawn(map_name: &str, source: &str) -> PawnParseOutput {
                         rotation: RotationDegrees::default(),
                         source_degrees: None,
                         draw_distance: 0.0,
-                        stream_distance: 200.0,
-                        world_id: -1,
-                        interior_id: -1,
+                        stream_distance,
+                        world_id,
+                        interior_id,
                         label: comment_label.or_else(|| lhs_var.map(str::to_string)),
                         group,
                         materials: Vec::new(),
@@ -785,6 +889,37 @@ pub fn parse_pawn(map_name: &str, source: &str) -> PawnParseOutput {
                     obj.rotation.z = ang;
                 }
             }
+            "NPC_ApplyAnimation" => {
+                if args.len() >= 3
+                    && let (Some(&id), Some(lib), Some(name)) = (
+                        var_bindings.get(args[0].trim()),
+                        parse_pawn_string(args[1]),
+                        parse_pawn_string(args[2]),
+                    )
+                    && let Some(obj) = document.objects_mut().iter_mut().find(|o| o.id == id)
+                {
+                    obj.extra.insert("anim_lib".into(), lib);
+                    obj.extra.insert("anim_name".into(), name);
+                }
+            }
+            "NPC_SetVirtualWorld" => {
+                if args.len() >= 2
+                    && let (Some(&id), Some(vw)) =
+                        (var_bindings.get(args[0].trim()), parse_i32(args[1]))
+                    && let Some(obj) = document.objects_mut().iter_mut().find(|o| o.id == id)
+                {
+                    obj.world_id = vw;
+                }
+            }
+            "NPC_SetInterior" => {
+                if args.len() >= 2
+                    && let (Some(&id), Some(int_id)) =
+                        (var_bindings.get(args[0].trim()), parse_i32(args[1]))
+                    && let Some(obj) = document.objects_mut().iter_mut().find(|o| o.id == id)
+                {
+                    obj.interior_id = int_id;
+                }
+            }
             "CreateDynamicCircle"
             | "CreateDynamicCylinder"
             | "CreateDynamicSphere"
@@ -834,6 +969,13 @@ pub fn parse_pawn(map_name: &str, source: &str) -> PawnParseOutput {
                     report.skipped_calls.push(other.to_string());
                 }
             }
+        }
+
+        if document.objects().len() > count_before
+            && comment_has_float_flag(comment_part)
+            && let Some(last) = document.objects_mut().last_mut()
+        {
+            last.extra.insert("allow_floating".into(), "1".into());
         }
     }
 
@@ -1023,6 +1165,11 @@ fn write_element_call(
                     );
                 }
                 PawnFormat::Streamer => {
+                    let sd = if obj.stream_distance > 0.0 {
+                        obj.stream_distance
+                    } else {
+                        200.0
+                    };
                     let _ = writeln!(
                         out,
                         "\tCreateDynamicPickup({}, {ptype}, {:.6}, {:.6}, {:.6}, {}, {}, -1, {:.2});{comment}",
@@ -1032,7 +1179,7 @@ fn write_element_call(
                         obj.position.z,
                         obj.world_id,
                         obj.interior_id,
-                        obj.stream_distance
+                        sd
                     );
                 }
             }
@@ -1046,6 +1193,11 @@ fn write_element_call(
                 .unwrap_or("0xFFFFFFFF");
             match format {
                 PawnFormat::Native => {
+                    let dd = if obj.draw_distance > 0.0 {
+                        obj.draw_distance
+                    } else {
+                        25.0
+                    };
                     let _ = writeln!(
                         out,
                         "\tCreate3DTextLabel(\"{}\", {color}, {:.6}, {:.6}, {:.6}, {:.2}, {}, 1);{comment}",
@@ -1053,11 +1205,21 @@ fn write_element_call(
                         obj.position.x,
                         obj.position.y,
                         obj.position.z,
-                        obj.draw_distance.max(10.0),
+                        dd,
                         obj.world_id
                     );
                 }
                 PawnFormat::Streamer => {
+                    let dd = if obj.draw_distance > 0.0 {
+                        obj.draw_distance
+                    } else {
+                        25.0
+                    };
+                    let sd = if obj.stream_distance > 0.0 {
+                        obj.stream_distance
+                    } else {
+                        dd.max(20.0)
+                    };
                     let _ = writeln!(
                         out,
                         "\tCreateDynamic3DTextLabel(\"{}\", {color}, {:.6}, {:.6}, {:.6}, {:.2}, INVALID_PLAYER_ID, INVALID_VEHICLE_ID, 1, {}, {}, -1, {:.2});{comment}",
@@ -1065,10 +1227,10 @@ fn write_element_call(
                         obj.position.x,
                         obj.position.y,
                         obj.position.z,
-                        obj.draw_distance.max(10.0),
+                        dd,
                         obj.world_id,
                         obj.interior_id,
-                        obj.stream_distance.max(20.0)
+                        sd
                     );
                 }
             }
@@ -1077,7 +1239,13 @@ fn write_element_call(
             let anim = obj
                 .extra
                 .get("anim_lib")
-                .zip(obj.extra.get("anim_name"));
+                .zip(obj.extra.get("anim_name"))
+                .filter(|(lib, name)| !lib.is_empty() && !name.is_empty());
+            let sd = if obj.stream_distance > 0.0 {
+                obj.stream_distance
+            } else {
+                200.0
+            };
             match (format, anim) {
                 (PawnFormat::Native, Some((lib, name))) => {
                     let _ = writeln!(
@@ -1089,6 +1257,9 @@ fn write_element_call(
                         obj.position.z,
                         obj.rotation.z
                     );
+                    if obj.world_id > 0 {
+                        let _ = writeln!(out, "\t  SetActorVirtualWorld(tmpact, {});", obj.world_id);
+                    }
                     let _ = writeln!(
                         out,
                         "\t  ApplyActorAnimation(tmpact, \"{}\", \"{}\", 4.10, 1, 0, 0, 0, 0); }}",
@@ -1097,15 +1268,28 @@ fn write_element_call(
                     );
                 }
                 (PawnFormat::Native, None) => {
-                    let _ = writeln!(
-                        out,
-                        "\tCreateActor({}, {:.6}, {:.6}, {:.6}, {:.6});{comment}",
-                        obj.model_id,
-                        obj.position.x,
-                        obj.position.y,
-                        obj.position.z,
-                        obj.rotation.z
-                    );
+                    if obj.world_id > 0 {
+                        let _ = writeln!(
+                            out,
+                            "\t{{ new tmpact = CreateActor({}, {:.6}, {:.6}, {:.6}, {:.6});{comment}",
+                            obj.model_id,
+                            obj.position.x,
+                            obj.position.y,
+                            obj.position.z,
+                            obj.rotation.z
+                        );
+                        let _ = writeln!(out, "\t  SetActorVirtualWorld(tmpact, {}); }}", obj.world_id);
+                    } else {
+                        let _ = writeln!(
+                            out,
+                            "\tCreateActor({}, {:.6}, {:.6}, {:.6}, {:.6});{comment}",
+                            obj.model_id,
+                            obj.position.x,
+                            obj.position.y,
+                            obj.position.z,
+                            obj.rotation.z
+                        );
+                    }
                 }
                 (PawnFormat::Streamer, Some((lib, name))) => {
                     let _ = writeln!(
@@ -1118,7 +1302,7 @@ fn write_element_call(
                         obj.rotation.z,
                         obj.world_id,
                         obj.interior_id,
-                        obj.stream_distance.max(200.0)
+                        sd
                     );
                     let _ = writeln!(
                         out,
@@ -1138,7 +1322,7 @@ fn write_element_call(
                         obj.rotation.z,
                         obj.world_id,
                         obj.interior_id,
-                        obj.stream_distance.max(200.0)
+                        sd
                     );
                 }
             }
@@ -1206,6 +1390,11 @@ fn write_element_call(
                     );
                 }
                 PawnFormat::Streamer => {
+                    let sd = if obj.stream_distance > 0.0 {
+                        obj.stream_distance
+                    } else {
+                        200.0
+                    };
                     let _ = writeln!(
                         out,
                         "\tCreateDynamicMapIcon({:.6}, {:.6}, {:.6}, {icon_type}, {color}, {}, {}, -1, {:.2});{comment}",
@@ -1214,13 +1403,18 @@ fn write_element_call(
                         obj.position.z,
                         obj.world_id,
                         obj.interior_id,
-                        obj.stream_distance.max(200.0)
+                        sd
                     );
                 }
             }
         }
         ElementKind::Checkpoint => {
             let size = obj.extra.get("size").map(String::as_str).unwrap_or("3.00");
+            let sd = if obj.stream_distance > 0.0 {
+                obj.stream_distance
+            } else {
+                200.0
+            };
             if obj.extra.get("checkpoint_kind").map(String::as_str) == Some("race") {
                 let rtype = obj.extra.get("race_type").map(String::as_str).unwrap_or("0");
                 let nx = obj.extra.get("next_x").map(String::as_str).unwrap_or("0.0");
@@ -1228,8 +1422,13 @@ fn write_element_call(
                 let nz = obj.extra.get("next_z").map(String::as_str).unwrap_or("0.0");
                 let _ = writeln!(
                     out,
-                    "\tCreateDynamicRaceCP({rtype}, {:.6}, {:.6}, {:.6}, {nx}, {ny}, {nz}, {size});{comment}",
-                    obj.position.x, obj.position.y, obj.position.z
+                    "\tCreateDynamicRaceCP({rtype}, {:.6}, {:.6}, {:.6}, {nx}, {ny}, {nz}, {size}, {}, {}, -1, {:.2});{comment}",
+                    obj.position.x,
+                    obj.position.y,
+                    obj.position.z,
+                    obj.world_id,
+                    obj.interior_id,
+                    sd
                 );
             } else {
                 let _ = writeln!(
@@ -1240,7 +1439,7 @@ fn write_element_call(
                     obj.position.z,
                     obj.world_id,
                     obj.interior_id,
-                    obj.stream_distance.max(200.0)
+                    sd
                 );
             }
         }
@@ -1254,9 +1453,14 @@ fn write_element_call(
             let idx = *npc_counter;
             *npc_counter += 1;
             let var = format!("npc_{idx}");
+            let npc_float = if crate::mapcheck::is_explicitly_floating(obj) {
+                " // @float"
+            } else {
+                ""
+            };
             let _ = writeln!(
                 out,
-                "\tnew {var} = NPC_Create(\"{}\");",
+                "\tnew {var} = NPC_Create(\"{}\");{npc_float}",
                 escape_pawn_string(npc_name)
             );
             let _ = writeln!(out, "\tNPC_Spawn({var});");
@@ -1267,6 +1471,24 @@ fn write_element_call(
                 obj.position.x, obj.position.y, obj.position.z
             );
             let _ = writeln!(out, "\tNPC_SetFacingAngle({var}, {:.6});", obj.rotation.z);
+            if obj.world_id > 0 {
+                let _ = writeln!(out, "\tNPC_SetVirtualWorld({var}, {});", obj.world_id);
+            }
+            if obj.interior_id > 0 {
+                let _ = writeln!(out, "\tNPC_SetInterior({var}, {});", obj.interior_id);
+            }
+            if let (Some(lib), Some(name)) =
+                (obj.extra.get("anim_lib"), obj.extra.get("anim_name"))
+                && !lib.is_empty()
+                && !name.is_empty()
+            {
+                let _ = writeln!(
+                    out,
+                    "\tNPC_ApplyAnimation({var}, \"{}\", \"{}\", 4.1, true, false, false, false, 0);",
+                    escape_pawn_string(lib),
+                    escape_pawn_string(name),
+                );
+            }
         }
         ElementKind::Pathpoint => {
             let path_key = obj
@@ -1440,6 +1662,9 @@ fn format_object_comment(obj: &PlacedObject) -> String {
         if !clean.is_empty() {
             parts.push(format!("@group(\"{}\")", escape_pawn_string(&clean)));
         }
+    }
+    if crate::mapcheck::is_explicitly_floating(obj) {
+        parts.push("@float".to_string());
     }
     if parts.is_empty() {
         String::new()
@@ -1728,6 +1953,10 @@ fn parse_material_text_call<'a>(
     ))
 }
 
+fn comment_has_float_flag(comment: Option<&str>) -> bool {
+    comment.is_some_and(|c| c.contains("@float"))
+}
+
 fn parse_comment_meta(comment: Option<&str>) -> (Option<String>, Option<String>) {
     let Some(c) = comment else {
         return (None, None);
@@ -1801,8 +2030,17 @@ fn parse_u32(token: &str) -> Option<u32> {
 
 fn parse_f64(token: &str) -> Option<f64> {
     let t = token.trim();
-    if t.starts_with("STREAMER_") {
-        return Some(300.0);
+    match t {
+        "STREAMER_OBJECT_SD" => return Some(300.0),
+        "STREAMER_OBJECT_DD" => return Some(0.0),
+        "STREAMER_PICKUP_SD"
+        | "STREAMER_CP_SD"
+        | "STREAMER_RACE_CP_SD"
+        | "STREAMER_MAP_ICON_SD"
+        | "STREAMER_3D_TEXT_LABEL_SD"
+        | "STREAMER_ACTOR_SD" => return Some(200.0),
+        _ if t.starts_with("STREAMER_") => return Some(300.0),
+        _ => {}
     }
     t.parse::<f64>().ok()
 }

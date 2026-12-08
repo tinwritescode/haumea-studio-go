@@ -1,12 +1,17 @@
 import { describe, expect, it } from "vitest";
 import {
+  CameraStateSchema,
   SceneSnapshotSchema,
   argbToCssRgba,
   argbToHexColor,
+  cssHexToSampRgba,
   decodeHm3dMesh,
   decodeHm3mMesh,
   decodeHmtxTexture,
+  hexToArgb,
   iplQuatToThreeQuaternion,
+  parseSampColorLines,
+  rgbaHexToCssHex,
   sampEulerToThreeQuaternion,
   threeQuaternionToSampEuler,
 } from "./domain";
@@ -127,5 +132,37 @@ describe("Boundary validation & helpers", () => {
 
     const q = iplQuatToThreeQuaternion({ x: 0, y: 0, z: 0, w: 1 });
     expect(q.w).toBeCloseTo(1);
+  });
+
+  it("parses SA-MP inline {RRGGBB} color codes and multiline 3D labels", () => {
+    const lines = parseSampColorLines("{FFD700}Grove Street\\n{FFFFFF}Line 2", "#00ff00");
+    expect(lines).toEqual([
+      [{ text: "Grove Street", color: "#FFD700" }],
+      [{ text: "Line 2", color: "#FFFFFF" }],
+    ]);
+    expect(hexToArgb("#ff8040")).toBe(0xffff8040);
+    const cam = CameraStateSchema.parse({
+      camera_revision: 3,
+      position: [1, 2, 3],
+      target: [4, 5, 6],
+      up: [0, 0, 1],
+      fov: 60,
+      viewport: [1280, 720],
+    });
+    expect(cam.camera_revision).toBe(3);
+  });
+
+  it("handles SA-MP 0xRRGGBBAA colors without channel shifts", () => {
+    // Yellow 3DTextLabel (hv_native.pwn) and translucent red GangZone
+    expect(rgbaHexToCssHex("0xFFFF00FF", "#ffffff")).toBe("#ffff00");
+    expect(rgbaHexToCssHex("0xFF000088", "#ffffff")).toBe("#ff0000");
+    expect(rgbaHexToCssHex("#34D399", "#ffffff")).toBe("#34d399");
+    expect(rgbaHexToCssHex(undefined, "#ffe866")).toBe("#ffe866");
+    expect(
+      cssHexToSampRgba({ hex: "#ff0000", defaultAlphaHex: "FF" }),
+    ).toBe("0xFF0000FF");
+    expect(
+      cssHexToSampRgba({ hex: "#ff0000", defaultAlphaHex: "80", existing: "0x00FF0066" }),
+    ).toBe("0xFF000066");
   });
 });

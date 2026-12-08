@@ -1,39 +1,71 @@
 # Haumea Studio RS
 
-A Rust + Tauri v2 + WebGL2 rewrite of [Haumea Studio](https://github.com/Haumea-Team/Haumea-Studio) for GTA San Andreas / SA-MP / open.mp map editing — built with **drop-in Namaka MCP protocol compatibility** (`HAUMEA_IPC/1` over Unix socket & authenticated loopback TCP).
+A fast, reliable **Rust + Tauri v2 + WebGL2 + `wgpu`** rewrite of [Haumea Studio](https://github.com/Haumea-Team/Haumea-Studio) for **GTA San Andreas / SA-MP / open.mp** map authoring — with **hardware-accelerated offscreen 3D previews** and **drop-in Namaka MCP compatibility** (`HAUMEA_IPC/1` over Unix socket & authenticated loopback TCP).
 
-## Highlights
+![Haumea Studio RS — Grove Street live wgpu preview](docs/images/grove-preview-after.png)
 
-- **Pure-Rust GTA SA Asset & World Core (`haumea-core`)**
-  - Parses `IMG` v1/v2 archives, `IDE`, text & binary `IPL`, `COL` v1–v4 (with name-first collision resolution, `LOD*` filtering, non-collidable alpha-overlay handling, and exact raycasting), `enex` interiors, and RenderWare `DFF` / `TXD` (DXT1/DXT3/DXT5/PAL8/BGRA).
-  - Exact SA-MP Euler (`R = Rz * Rx * Ry`) ↔ RenderWare conjugated quaternion math + GTA SA IPL heading-only quaternion quirk.
-  - Full Pawn import/export (Native & Streamer, `CreateDynamicObjectEx`, `SetDynamicObjectMaterial`, `SetDynamicObjectMaterialText` with proper `\n` escaping, vehicles, actors, pickups, 3D labels, checkpoints, gangzones, map icons, NPCs, `RemoveBuildingForPlayer`) plus MTA `.map` and `.ipl` import and `MapCheck` validation.
-  - Multi-material `HM3M` binary mesh packing and `HMTX` RGBA8 texture streaming.
-- **Full Namaka MCP IPC Compatibility (`haumea-ipc`)**
-  - Drop-in backend for unmodified Namaka MCP servers (`105` tools verified E2E).
-  - Supports both GUI mode and `--background` / `haumea-headless` worker mode.
-  - Hardened Unix domain socket (`0o600` socket, `0o700` newly created parent dir) and constant-time authenticated loopback TCP (`HAUMEA_AUTH/1`, 32–256 byte tokens), bounded worker concurrency with RAII slot guards, single-active-session exclusivity, and Z-buffered 3D perspective software PNG captures.
-- **Tauri v2 + Three.js WebGL2 Desktop Editor (`apps/desktop`)**
-  - Native Z-up GTA San Andreas viewport with Orbit + WASD/QE fly camera and Move/Rotate `TransformControls` gizmo.
-  - **Multi-material DFF rendering** (`HM3M` groups + per-slot TXD textures) for both GTA SA world buildings and placed map objects.
-  - Live `SetDynamicObjectMaterial` per-slot texture/color overrides, live `SetDynamicObjectMaterialText` HTML5 Canvas rendering onto signboards, and real `THREE.PointLight` fixtures for SA-MP lights (`19281`–`19284`, `19295`–`19298`) and street lamps.
-  - Auto-mounts GTA SA & workspace paths from `workspace.cfg` or `--game` / `HAUMEA_GAME_DIR`.
+*Live `wgpu` preview on Grove Street: textured GTA SA world IPL geometry, grounded streetlamp, 4-wheel Infernus (`vehicle.txd`), upright animated Actor (`DANCING/dnce_M_a`) & NPC (`PED/IDLE_stance`), `{RRGGBB}` 3D Text Label, translucent Checkpoint, MapIcon beacon, and an intentionally floating `@float` crate.*
+
+---
+
+## Visual Preview Overhaul (`wgpu` GPU Renderer)
+
+Haumea Studio RS renders offscreen scene captures and studio asset turntables directly on the GPU via `wgpu` (Metal on macOS, Vulkan/DX12 on Linux/Windows) with an automatic textured DFF+TXD software fallback for headless GPU-less CI environments.
+
+| Before (COL Box Rasterizer) | After (`wgpu` Textured DFF + TXD) |
+| :---: | :---: |
+| ![Before preview on Grove Street](docs/images/grove-preview-before.png) | ![After preview on Grove Street](docs/images/grove-preview-after.png) |
+
+### Studio Asset Turntables (`asset_preview`)
+
+| Object (`1232` Streetlamp) | Skinned Ped (`105` FAM1) | Vehicle (`411` Infernus, 4-Wheel) | Custom 0.3.DL (`farm_scarecrow`) |
+| :---: | :---: | :---: | :---: |
+| ![Streetlamp turntable](docs/images/asset-streetlamp.png) | ![Ped turntable](docs/images/asset-ped.png) | ![Vehicle turntable](docs/images/asset-vehicle.png) | ![Custom 0.3.DL turntable](docs/images/asset-custom-03dl.png) |
+
+---
+
+## Features
+
+### Pure-Rust GTA SA / SA-MP / open.mp Core (`haumea-core`)
+- **Full GTA SA & SA-MP Asset Parsing**: Reads `IMG` v1/v2 archives (`gta3.img`, `SAMP.img`, `SAMPCOL.img`, `custom.img`), `IDE`, text & binary `IPL`, `COL` v1–v4 (including embedded `COL3`), `enex` interiors, and RenderWare `DFF` / `TXD` (DXT1/DXT3/DXT5/PAL8/BGRA), plus header-only TXD texture name scanning for instant Texture Browser search.
+- **Custom 0.3.DL Workspace Models**: Automatically mounts `artconfig.txt` and loose `.dff`/`.txd` assets from `models/` or `Server/models/` (including embedded `COL3` collisions) with `mount_epoch` cache invalidation on workspace switches.
+- **`.ifp` Animation Parser & CPU Skinning**: Parses `anim/ped.ifp` and `anim/anim.img` (`ANP3`/`ANPK`) together with RenderWare `HAnim` / `Skin` PLG hierarchies for upright bind poses, live animation playback/scrubbing, and Pawn export/import (`Apply(Dynamic)ActorAnimation` and `NPC_ApplyAnimation`).
+- **Exact Math & Lossless Pawn Roundtrips**: Exact SA-MP Euler (`R = Rz * Rx * Ry`) ↔ RenderWare conjugated quaternion math + IPL heading-only quaternion quirk, and lossless Native/Streamer Pawn import & export for Objects (Material slots 0–15 + MaterialText `0xAARRGGBB`), Vehicles, Actors, NPCs, Pickups, 3D Text Labels, Checkpoints (normal & race), GangZones, MapIcons (`0xRRGGBBAA`), and `RemoveBuildingForPlayer` — preserving `world_id`, `interior_id`, and Incognito `STREAMER_*_SD` stream distances.
+
+### Grounding Support Validation (`@float`)
+- **Automatic Floating / Buried Warnings**: Raycasts against GTA world collisions (respecting `RemoveBuildingForPlayer`) and stacked placed objects within compatible `(world_id, interior_id)` scopes (`SupportScope`) to warn whenever a ground-expected element is floating, buried, or unsupported.
+- **Smart Exemptions & Explicit Opt-Out**: Naturally exempts non-grounded elements (3D Text Labels, MapIcons, GangZones, Sounds, Areas, Pathpoints, hanging SA-MP light bulbs). Any component intentionally placed in mid-air can be marked `allow_floating=1` (or `grounded=0`), which persists cleanly in Pawn via `// @float`.
+- **Surfaced Everywhere**: Available in `Map Check`, Namaka MCP (`validate`, `validate_zone`, `analyze_placement`), and live Desktop GUI warning badges + Inspector banner with 1-click **Snap Ground** / **Allow Floating** and a persistent checkbox.
+
+### Tauri v2 + Three.js WebGL2 Desktop Editor (`apps/desktop`)
+- **Live Camera-Driven GTA World Streaming**: Streams textured GTA SA buildings continuously as you orbit or fly (WASD/QE) — even on an empty map — with Interiors teleport (`enex`), Goto XYZ, Day/Night lighting slider, and click-to-pick `RemoveBuildingForPlayer` with restore.
+- **Complete Element Authoring & Gizmos**: Quick-create, Move/Rotate `TransformControls` gizmo, and dedicated Inspector panels for all 9 element types, including Material slots 0–15 + Texture Browser, live Canvas MaterialText previews, `.ifp` Animation Viewer (play/pause/loop/scrub/apply), and an in-app **`wgpu` MCP Preview** modal.
+- **Bidirectional IPC Camera & Scene Sync**: Changes from Namaka MCP agents and GUI edits stay synchronized in real time via monotonic `scene_revision` and `camera_revision`.
+
+### Drop-in Namaka MCP Backend (`haumea-ipc`)
+- Compatible with unmodified Namaka MCP servers in both GUI mode and `--background` / `haumea-headless` worker mode.
+- Real perspective solid-geometry raycasting for `screen_grid`, `wgpu` offscreen `capture_pose` / `asset_preview`, hardened Unix domain socket (`0o600`), constant-time authenticated loopback TCP (`HAUMEA_AUTH/1`), bounded worker concurrency, and single-active-session exclusivity.
+
+---
 
 ## Architecture
 
 ```text
 haumea-studio-rs/
 ├── crates/
-│   ├── haumea-core/      # IMG, IDE, IPL, COL, RW DFF/TXD, HM3M, Pawn/MTA parser & exporter, MapCheck
-│   └── haumea-ipc/       # HAUMEA_IPC/1 protocol, Namaka dispatcher, 3D software capture, haumea-headless CLI
+│   ├── haumea-core/          # IMG, IDE, IPL, COL, IFP, RW DFF/TXD/Skin, HM3M, Pawn/MTA, MapCheck & SupportScope
+│   └── haumea-ipc/           # HAUMEA_IPC/1 server, Namaka dispatcher, wgpu + software renderer, bitmap_font, haumea-headless
 ├── apps/
-│   └── desktop/          # Tauri v2 shell (src-tauri/) + React 19 / TypeScript / Three.js WebGL2 UI (src/)
+│   └── desktop/              # Tauri v2 shell (src-tauri/) + React 19 / TypeScript / Three.js WebGL2 editor (src/)
 ├── tests/
-│   ├── fixtures/         # Synthetic GTA SA generator & golden Pawn roundtrip maps
+│   ├── fixtures/             # Synthetic GTA SA generator & golden Pawn roundtrip maps
 │   └── verify_namaka_mcp.py
 └── docs/
-    └── RUST_TAURI_PORT.md
+    ├── RUST_TAURI_PORT.md
+    └── images/               # Before/After & asset turntable screenshots
 ```
+
+---
 
 ## Quick Start
 
@@ -62,10 +94,13 @@ cargo build --release -p haumea-desktop --features custom-protocol
 
 ```bash
 cargo build --release -p haumea-ipc --bin haumea-headless
-./target/release/haumea-headless --game "/path/to/GTA San Andreas" --agent-socket ~/.cache/haumea-agent.sock
+./target/release/haumea-headless \
+  --game "/path/to/GTA San Andreas" \
+  --workspace "/path/to/openmp/Server" \
+  --agent-socket ~/.cache/haumea-agent.sock
 ```
 
-### Run Tests & Checks
+### Run Tests & Golden Pawn Roundtrips
 
 ```bash
 # Frontend
@@ -76,7 +111,17 @@ pnpm --dir apps/desktop build
 # Rust workspace
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
+
+# Golden Pawn roundtrips
+cargo build -p haumea-ipc --bin haumea-headless
+for f in hv_rotation.pwn hv_native.pwn hv_streamer.pwn hv_removals.pwn; do
+  ./target/debug/haumea-headless --pawn-roundtrip "tests/fixtures/pawn/maps/$f" "/tmp/rt1_$f"
+  ./target/debug/haumea-headless --pawn-roundtrip "/tmp/rt1_$f" "/tmp/rt2_$f"
+  diff -u "/tmp/rt1_$f" "/tmp/rt2_$f"
+done
 ```
+
+---
 
 ## Credits & License
 
