@@ -2054,11 +2054,16 @@ pub fn handle_command(
         "catalog" => {
             let query = fields.first().copied().unwrap_or("");
             let limit = parse_i32_arg(fields, 1, 50).clamp(1, 500) as usize;
+            let category = fields
+                .get(2)
+                .copied()
+                .map(str::trim)
+                .filter(|c| !c.is_empty() && !c.eq_ignore_ascii_case("all"));
             let objects: Vec<Value> = state
                 .game
                 .as_ref()
                 .map(|g| {
-                    g.search_models(query, limit)
+                    g.search_models_filtered(query, category, limit)
                         .into_iter()
                         .map(|m| {
                             json!({

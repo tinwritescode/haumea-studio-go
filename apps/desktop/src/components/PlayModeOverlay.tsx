@@ -26,6 +26,9 @@ export function PlayModeOverlay({
   useEffect(() => {
     setSelectedListItem(0);
     setDialogInput("");
+    if (session.active_dialog !== null) {
+      keysRef.current.clear();
+    }
   }, [session.active_dialog?.dialog_id]);
 
   // Real-time WASD + Shift movement and F/E interaction loop
@@ -37,6 +40,7 @@ export function PlayModeOverlay({
       }
       const k = e.key.toLowerCase();
       if (k === "f" || k === "e") {
+        if (e.repeat) return;
         e.preventDefault();
         onStepRef.current({ action: "interact" });
         return;
@@ -48,8 +52,12 @@ export function PlayModeOverlay({
     const onKeyUp = (e: KeyboardEvent) => {
       keysRef.current.delete(e.key.toLowerCase());
     };
+    const onBlur = () => {
+      keysRef.current.clear();
+    };
     window.addEventListener("keydown", onKeyDown);
     window.addEventListener("keyup", onKeyUp);
+    window.addEventListener("blur", onBlur);
 
     const timer = window.setInterval(() => {
       if (dialogOpenRef.current) return;
@@ -74,6 +82,7 @@ export function PlayModeOverlay({
     return () => {
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("keyup", onKeyUp);
+      window.removeEventListener("blur", onBlur);
       window.clearInterval(timer);
     };
   }, []);

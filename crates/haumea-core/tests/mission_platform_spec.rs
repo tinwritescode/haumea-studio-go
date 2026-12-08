@@ -349,3 +349,88 @@ fn mission_validation_catches_broken_references_and_unreachable_stages() {
     assert!(diags.iter().any(|d| d.code == "missing_entity_ref"));
     assert!(diags.iter().any(|d| d.code == "unreachable_stage"));
 }
+
+#[test]
+fn playtest_diagonal_move_vector_uses_true_euclidean_length() {
+    let spec = sample_grove_mission();
+    let mut doc = MapDocument::new("diag", PawnFormat::Streamer);
+    let mut session = haumea_core::playtest::PlaySession::start(Some(&spec), &doc, None);
+    let start = session.player_pos;
+    session.apply_input(
+        PlayInput::MoveVector {
+            dx: 1.0,
+            dy: 1.0,
+            sprint: false,
+            dt: 0.5,
+        },
+        Some(&spec),
+        &mut doc,
+        None,
+    );
+    let moved = (session.player_pos.x - start.x).hypot(session.player_pos.y - start.y);
+    // Walk speed is 4.6 m/s * 0.5s = 2.3m regardless of diagonal direction
+    assert!((moved - 2.3).abs() < 1e-4, "expected 2.3m diagonal walk, got {moved}");
+}
+
+#[test]
+fn filterscript_native_samp_and_terminal_actions_emit_valid_pawn() {
+    let mut spec = sample_grove_mission();
+    spec.format = PawnFormat::Native;
+    spec.target_runtime = FilterscriptRuntime::Samp;
+    spec.entities.push(MissionEntitySpec {
+        key: "sign_board".into(),
+        kind: ElementKind::Object,
+        model_id: 19353,
+        position: Vec3::new(2494.0, -1669.0, 14.0),
+        rotation: RotationDegrees::default(),
+        draw_distance: 200.0,
+        stream_distance: 200.0,
+        world_id: -1,
+        interior_id: -1,
+        label: Some("Sign".into()),
+        group: None,
+        zone: None,
+        snap_to_ground: false,
+        materials: vec![haumea_core::scene::MaterialOverride::Text {
+            slot: 0,
+            text: "GROVE".into(),
+            material_size: 90,
+            font_face: "Arial".into(),
+            font_size: 24,
+            bold: true,
+            font_color_argb: 0xFFFFFFFF,
+            back_color_argb: 0xFF000000,
+            alignment: 1,
+        }],
+        extra: BTreeMap::new(),
+    });
+    spec.stages[0].on_complete.push(MissionAction::FailMission {
+        reason: "Busted".into(),
+    });
+
+    let mut doc = MapDocument::new("samp_native", PawnFormat::Native);
+    sync_mission_entities_to_document(&spec, &mut doc, None, true);
+    let pwn = generate_filterscript(&spec, &doc);
+
+    assert!(pwn.contains("#include <a_samp>"));
+    // S3: Native SetObjectMaterialText order is (objectid, text, slot, ...)
+    assert!(pwn.contains("SetObjectMaterialText(gFsObjects[0], \"GROVE\", 0, 90,"));
+    // S4: SA-MP callbacks have no open.mp strong tags
+    assert!(pwn.contains("public OnPlayerKeyStateChange(playerid, newkeys, oldkeys)"));
+    assert!(pwn.contains("public OnPlayerStateChange(playerid, newstate, oldstate)"));
+    assert!(!pwn.contains("KEY:newkeys"));
+    // S5: FailMission returns early so CompleteMissionStage does not fall through
+    assert!(pwn.contains("[Mission Failed] Busted"));
+    assert!(pwn.contains("gMissionStage[playerid] = MISSION_STAGE_NONE;\n            return 1;"));
+    // S12: printf has %d placeholder matching entity count arg
+    assert!(pwn.contains("(%d entities)"));
+
+    // Also verify Streamer + OpenMp emits matching streamer tags
+    spec.format = PawnFormat::Streamer;
+    spec.target_runtime = FilterscriptRuntime::OpenMp;
+    let pwn_streamer = generate_filterscript(&spec, &doc);
+    assert!(pwn_streamer.contains("new STREAMER_TAG_OBJECT:gFsObjects["));
+    assert!(pwn_streamer.contains("new STREAMER_TAG_ACTOR:gFsActors["));
+    assert!(pwn_streamer.contains("new STREAMER_TAG_PICKUP:gFsPickups["));
+    assert!(pwn_streamer.contains("SetDynamicObjectMaterialText(gFsObjects[0], 0, \"GROVE\", 90,"));
+}

@@ -332,9 +332,10 @@ impl McpServer {
                         check_ipc_ok(resp)
                     }
                     _ => {
+                        let cat = args.get("category").and_then(Value::as_str).unwrap_or("all");
                         let (resp, _) = self.dispatch_engine(
                             "catalog",
-                            &[query.to_string(), limit.to_string()],
+                            &[query.to_string(), limit.to_string(), cat.to_string()],
                         )?;
                         check_ipc_ok(resp)
                     }
@@ -345,88 +346,105 @@ impl McpServer {
                     .get("operations")
                     .and_then(Value::as_array)
                     .ok_or("missing `operations` array")?;
-                // Auto-begin and commit scratch session so AI never gets blocked by session boilerplate
-                let _ = self.dispatch_engine("session_begin", &["mcp_batch".into()]);
-                let mut results = Vec::with_capacity(ops.len());
-                for op_val in ops {
-                    let op = op_val.get("op").and_then(Value::as_str).unwrap_or("");
-                    let res = match op {
-                        "clear" => self.dispatch_engine("clear", &[])?.0,
-                        "delete" => {
-                            let id = op_val
-                                .get("instance_id")
-                                .and_then(Value::as_u64)
-                                .ok_or("delete op requires `instance_id`")?;
-                            self.dispatch_engine("delete", &[id.to_string()])?.0
-                        }
-                        "move" => {
-                            let id = op_val
-                                .get("instance_id")
-                                .and_then(Value::as_u64)
-                                .ok_or("move op requires `instance_id`")?;
-                            let x = op_val.get("x").and_then(Value::as_f64).unwrap_or(0.0);
-                            let y = op_val.get("y").and_then(Value::as_f64).unwrap_or(0.0);
-                            let z = op_val.get("z").and_then(Value::as_f64).unwrap_or(0.0);
-                            let rx = op_val.get("rx").and_then(Value::as_f64).unwrap_or(0.0);
-                            let ry = op_val.get("ry").and_then(Value::as_f64).unwrap_or(0.0);
-                            let rz = op_val.get("rz").and_then(Value::as_f64).unwrap_or(0.0);
-                            self.dispatch_engine(
-                                "transform3d",
-                                &[
-                                    id.to_string(),
+                let (begin_resp, _) =
+                    self.dispatch_engine("session_begin", &["mcp_batch".into()])?;
+                check_ipc_ok(begin_resp)?;
+
+                let batch_res: Result<Vec<Value>, String> = (|| {
+                    let mut results = Vec::with_capacity(ops.len());
+                    for op_val in ops {
+                        let op = op_val.get("op").and_then(Value::as_str).unwrap_or("");
+                        let res = match op {
+                            "clear" => check_ipc_ok(self.dispatch_engine("clear", &[])?.0)?,
+                            "delete" => {
+                                let id = op_val
+                                    .get("instance_id")
+                                    .and_then(Value::as_u64)
+                                    .ok_or("delete op requires `instance_id`")?;
+                                check_ipc_ok(self.dispatch_engine("delete", &[id.to_string()])?.0)?
+                            }
+                            "move" => {
+                                let id = op_val
+                                    .get("instance_id")
+                                    .and_then(Value::as_u64)
+                                    .ok_or("move op requires `instance_id`")?;
+                                let x = op_val.get("x").and_then(Value::as_f64).unwrap_or(0.0);
+                                let y = op_val.get("y").and_then(Value::as_f64).unwrap_or(0.0);
+                                let z = op_val.get("z").and_then(Value::as_f64).unwrap_or(0.0);
+                                let rx = op_val.get("rx").and_then(Value::as_f64).unwrap_or(0.0);
+                                let ry = op_val.get("ry").and_then(Value::as_f64).unwrap_or(0.0);
+                                let rz = op_val.get("rz").and_then(Value::as_f64).unwrap_or(0.0);
+                                check_ipc_ok(
+                                    self.dispatch_engine(
+                                        "transform3d",
+                                        &[
+                                            id.to_string(),
+                                            x.to_string(),
+                                            y.to_string(),
+                                            z.to_string(),
+                                            rx.to_string(),
+                                            ry.to_string(),
+                                            rz.to_string(),
+                                        ],
+                                    )?
+                                    .0,
+                                )?
+                            }
+                            "place" => {
+                                let kind = op_val.get("kind").and_then(Value::as_str).unwrap_or("object");
+                                let model_id = op_val
+                                    .get("model_id")
+                                    .and_then(Value::as_i64)
+                                    .unwrap_or(19353);
+                                let x = op_val.get("x").and_then(Value::as_f64).unwrap_or(0.0);
+                                let y = op_val.get("y").and_then(Value::as_f64).unwrap_or(0.0);
+                                let z = op_val.get("z").and_then(Value::as_f64).unwrap_or(0.0);
+                                let rz = op_val.get("rz").and_then(Value::as_f64).unwrap_or(0.0);
+                                let snap = op_val.get("snap").and_then(Value::as_bool).unwrap_or(true);
+                                let mut fields = vec![
+                                    kind.to_string(),
+                                    model_id.to_string(),
                                     x.to_string(),
                                     y.to_string(),
                                     z.to_string(),
-                                    rx.to_string(),
-                                    ry.to_string(),
                                     rz.to_string(),
-                                ],
-                            )?
-                            .0
-                        }
-                        "place" => {
-                            let kind = op_val.get("kind").and_then(Value::as_str).unwrap_or("object");
-                            let model_id = op_val
-                                .get("model_id")
-                                .and_then(Value::as_i64)
-                                .unwrap_or(19353);
-                            let x = op_val.get("x").and_then(Value::as_f64).unwrap_or(0.0);
-                            let y = op_val.get("y").and_then(Value::as_f64).unwrap_or(0.0);
-                            let z = op_val.get("z").and_then(Value::as_f64).unwrap_or(0.0);
-                            let rz = op_val.get("rz").and_then(Value::as_f64).unwrap_or(0.0);
-                            let snap = op_val.get("snap").and_then(Value::as_bool).unwrap_or(true);
-                            let mut fields = vec![
-                                kind.to_string(),
-                                model_id.to_string(),
-                                x.to_string(),
-                                y.to_string(),
-                                z.to_string(),
-                                rz.to_string(),
-                                if snap { "1".into() } else { "0".into() },
-                            ];
-                            if let Some(n) = op_val.get("name").and_then(Value::as_str) {
-                                fields.push(format!("name={n}"));
-                            }
-                            if let Some(g) = op_val.get("group").and_then(Value::as_str) {
-                                fields.push(format!("group={g}"));
-                            }
-                            if let Some(extra) = op_val.get("extra").and_then(Value::as_object) {
-                                for (k, v) in extra {
-                                    if let Some(sv) = v.as_str() {
-                                        fields.push(format!("{k}={sv}"));
-                                    } else {
-                                        fields.push(format!("{k}={v}"));
+                                    if snap { "1".into() } else { "0".into() },
+                                ];
+                                if let Some(n) = op_val.get("name").and_then(Value::as_str) {
+                                    fields.push(format!("name={n}"));
+                                }
+                                if let Some(g) = op_val.get("group").and_then(Value::as_str) {
+                                    fields.push(format!("group={g}"));
+                                }
+                                if let Some(extra) = op_val.get("extra").and_then(Value::as_object) {
+                                    for (k, v) in extra {
+                                        if let Some(sv) = v.as_str() {
+                                            fields.push(format!("{k}={sv}"));
+                                        } else {
+                                            fields.push(format!("{k}={v}"));
+                                        }
                                     }
                                 }
+                                check_ipc_ok(self.dispatch_engine("place_element", &fields)?.0)?
                             }
-                            self.dispatch_engine("place_element", &fields)?.0
-                        }
-                        other => return Err(format!("unsupported batch op: {other}")),
-                    };
-                    results.push(res);
+                            other => return Err(format!("unsupported batch op: {other}")),
+                        };
+                        results.push(res);
+                    }
+                    Ok(results)
+                })();
+
+                match batch_res {
+                    Ok(results) => {
+                        let (commit_resp, _) = self.dispatch_engine("session_commit", &[])?;
+                        check_ipc_ok(commit_resp)?;
+                        Ok(json!({ "applied": results.len(), "results": results }))
+                    }
+                    Err(e) => {
+                        let _ = self.dispatch_engine("session_rollback", &[]);
+                        Err(e)
+                    }
                 }
-                let _ = self.dispatch_engine("session_commit", &[]);
-                Ok(json!({ "applied": results.len(), "results": results }))
             }
             "haumea_scene_architecture" => self.dispatch_json("scene_architecture", &json!({})),
             "haumea_publish_mission" => self.dispatch_json("mission_publish", args),
@@ -446,15 +464,7 @@ impl McpServer {
                     _ => self.dispatch_json("play_step", args),
                 }
             }
-            "haumea_record_video" => {
-                let mut payload = args.clone();
-                if let Some(obj) = payload.as_object_mut()
-                    && let Some(h) = obj.remove("height_px")
-                {
-                    obj.insert("height".into(), h);
-                }
-                self.dispatch_json("record_video", &payload)
-            }
+            "haumea_record_video" => self.dispatch_json("record_video", args),
             "haumea_capture_view" => {
                 let out_path = args
                     .get("output_path")

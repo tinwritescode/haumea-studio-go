@@ -447,7 +447,9 @@ export async function pickAndRecordSceneVideo(params: {
     ],
   });
   if (typeof target !== "string") return null;
-  const storyboardPath = target.replace(/\.(mp4|gif)$/i, "_storyboard.png");
+  const storyboardPath = /\.(mp4|gif)$/i.test(target)
+    ? target.replace(/\.(mp4|gif)$/i, "_storyboard.png")
+    : `${target}_storyboard.png`;
   return invokeParsed(
     "record_scene_video",
     {

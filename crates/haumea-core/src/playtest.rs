@@ -306,7 +306,7 @@ impl PlaySession {
         match input {
             PlayInput::MoveVector { dx, dy, sprint, dt } => {
                 let dt = dt.clamp(0.005, 0.5);
-                let len = (dx * dx + dy * dy).hypot(0.0);
+                let len = dx.hypot(dy);
                 self.elapsed_sec += dt;
                 if len > 1e-6 {
                     let nx = dx / len;
@@ -399,7 +399,29 @@ impl PlaySession {
                     if cmd.eq_ignore_ascii_case(&m.normalized_command()) {
                         self.completed = false;
                         self.failed_reason = None;
-                        self.player_pos = m.start_position;
+                        self.reached_stages.clear();
+                        self.active_checkpoint = None;
+                        self.active_dialog = None;
+                        self.camera_override = None;
+                        self.game_text = None;
+                        self.stage_timer_remaining = None;
+                        let mut start_pos = m.start_position;
+                        if let Some(g) = game
+                            && let Some(ground) = find_support_surface_z(
+                                start_pos.x,
+                                start_pos.y,
+                                start_pos.z - PLAYER_EYE_GROUND_OFFSET,
+                                start_pos.z,
+                                None,
+                                SupportScope::ANY,
+                                doc.objects(),
+                                doc.removals(),
+                                g,
+                            )
+                        {
+                            start_pos.z = ground + PLAYER_EYE_GROUND_OFFSET;
+                        }
+                        self.player_pos = start_pos;
                         self.player_heading = m.start_heading;
                         if let Some(first) = m.stages.first() {
                             self.enter_stage(&first.id.clone(), m, doc);

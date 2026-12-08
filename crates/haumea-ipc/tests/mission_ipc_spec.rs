@@ -112,5 +112,38 @@ fn ipc_mission_publish_architecture_playtest_and_record_video() {
         "recorded output should exist at {rec_out_path}"
     );
 
+    // S1 & S9: Orbit height (meters) vs video pixel height (`height_px`), with odd sizes rounded even
+    let orbit_out = dir.path().join("orbit_odd.mp4");
+    let orbit_resp = client
+        .send_json(
+            "record_video",
+            &json!({
+                "mode": "orbit",
+                "output_path": orbit_out.to_string_lossy(),
+                "center": [0.0, 0.0, 10.0],
+                "radius": 15.0,
+                "height": 12.0,
+                "width": 241,
+                "height_px": 135,
+                "fps": 6,
+                "duration_sec": 0.6
+            }),
+        )
+        .expect("record_video orbit");
+    assert_eq!(orbit_resp["ok"], true, "orbit failed: {orbit_resp}");
+    assert_eq!(orbit_resp["width"], 240);
+    assert_eq!(orbit_resp["height"], 134);
+
+    // S6: Play Mode snapshots & restores editor document and camera on play_stop
+    let before_cam = state.lock().unwrap().camera.position;
+    let before_undo = state.lock().unwrap().document.undo_len();
+    let _ = client.send_json("play_start", &json!({ "auto_start_command": true })).expect("play_start");
+    let _ = client
+        .send_json("play_step", &json!({ "action": "move_to", "target": { "x": 5.0, "y": 5.0, "z": 10.0 }, "max_sec": 2.0 }))
+        .expect("play_step");
+    let _ = client.send_json("play_stop", &json!({})).expect("play_stop");
+    assert_eq!(state.lock().unwrap().camera.position, before_cam);
+    assert_eq!(state.lock().unwrap().document.undo_len(), before_undo);
+
     handle.stop();
 }

@@ -165,5 +165,43 @@ fn mcp_live_ipc_mode_syncs_directly_to_running_engine() {
         "live_ipc"
     );
 
+    // S7: Invalid op inside haumea_scene_batch rolls back scratch session cleanly so next batch succeeds
+    let bad_batch = server
+        .handle_jsonrpc(&json!({
+            "jsonrpc": "2.0",
+            "id": 11,
+            "method": "tools/call",
+            "params": {
+                "name": "haumea_scene_batch",
+                "arguments": {
+                    "operations": [
+                        { "op": "place", "kind": "object", "model_id": 19353, "x": 1.0, "y": 2.0, "z": 3.0, "snap": false },
+                        { "op": "not_a_real_op" }
+                    ]
+                }
+            }
+        }))
+        .expect("bad batch response");
+    assert_eq!(bad_batch["result"]["isError"], true);
+    assert_eq!(state.lock().unwrap().document.objects().len(), 0);
+
+    let good_batch = server
+        .handle_jsonrpc(&json!({
+            "jsonrpc": "2.0",
+            "id": 12,
+            "method": "tools/call",
+            "params": {
+                "name": "haumea_scene_batch",
+                "arguments": {
+                    "operations": [
+                        { "op": "place", "kind": "object", "model_id": 19353, "x": 4.0, "y": 5.0, "z": 6.0, "snap": false }
+                    ]
+                }
+            }
+        }))
+        .expect("good batch response");
+    assert_eq!(good_batch["result"]["isError"], false);
+    assert_eq!(state.lock().unwrap().document.objects().len(), 1);
+
     handle.stop();
 }

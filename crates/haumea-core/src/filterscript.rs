@@ -1,6 +1,6 @@
 use crate::mission::{
-    DiagnosticSeverity, MissionAction, MissionDiagnostic, MissionSpec, StageTrigger,
-    sanitize_mission_id,
+    DiagnosticSeverity, FilterscriptRuntime, MissionAction, MissionDiagnostic, MissionSpec,
+    StageTrigger, sanitize_mission_id,
 };
 use crate::pawn::{PawnImportReport, parse_pawn};
 use crate::scene::{ElementKind, MapDocument, MaterialOverride, PawnFormat, PlacedObject};
@@ -92,17 +92,24 @@ fn format_color_hex(raw: &str, fallback: &str) -> String {
 /// `doc` (placed objects, materials, vehicles, actors, pickups, labels, mapicons, gangzones, removals).
 pub fn generate_filterscript(spec: &MissionSpec, doc: &MapDocument) -> String {
     let streamer = spec.format == PawnFormat::Streamer;
+    let is_openmp = spec.target_runtime == FilterscriptRuntime::OpenMp;
     let slug = sanitize_mission_id(&spec.id);
     let start_cmd = spec.normalized_command();
+    let title_line = spec.title.replace(['\r', '\n'], " ");
+    let author_line = spec.author.replace(['\r', '\n'], " ");
     let mut out = String::with_capacity(8192);
 
     let _ = writeln!(out, "// ==========================================================================");
     let _ = writeln!(out, "// Haumea Studio RS — Generated Playable Filterscript");
-    let _ = writeln!(out, "// Mission: {} ({})", spec.title, slug);
+    let _ = writeln!(out, "// Mission: {title_line} ({slug})");
     if !spec.description.trim().is_empty() {
-        let _ = writeln!(out, "// Description: {}", spec.description.replace('\n', " "));
+        let _ = writeln!(
+            out,
+            "// Description: {}",
+            spec.description.replace(['\r', '\n'], " ")
+        );
     }
-    let _ = writeln!(out, "// Author: {} | Command: {}", spec.author, start_cmd);
+    let _ = writeln!(out, "// Author: {author_line} | Command: {start_cmd}");
     let _ = writeln!(out, "// ==========================================================================\n");
 
     let _ = writeln!(out, "#define FILTERSCRIPT");
@@ -169,16 +176,19 @@ pub fn generate_filterscript(spec: &MissionSpec, doc: &MapDocument) -> String {
     let _ = writeln!(out);
 
     if !objects.is_empty() {
-        let _ = writeln!(out, "new gFsObjects[{}];", objects.len());
+        let tag = if streamer { "STREAMER_TAG_OBJECT:" } else { "" };
+        let _ = writeln!(out, "new {tag}gFsObjects[{}];", objects.len());
     }
     if !vehicles.is_empty() {
         let _ = writeln!(out, "new gFsVehicles[{}];", vehicles.len());
     }
     if !actors.is_empty() {
-        let _ = writeln!(out, "new gFsActors[{}];", actors.len());
+        let tag = if streamer { "STREAMER_TAG_ACTOR:" } else { "" };
+        let _ = writeln!(out, "new {tag}gFsActors[{}];", actors.len());
     }
     if !pickups.is_empty() {
-        let _ = writeln!(out, "new gFsPickups[{}];", pickups.len());
+        let tag = if streamer { "STREAMER_TAG_PICKUP:" } else { "" };
+        let _ = writeln!(out, "new {tag}gFsPickups[{}];", pickups.len());
     }
     if !labels.is_empty() {
         let tag = if streamer {
@@ -189,7 +199,7 @@ pub fn generate_filterscript(spec: &MissionSpec, doc: &MapDocument) -> String {
         let _ = writeln!(out, "new {tag}gFsLabels[{}];", labels.len());
     }
     if !mapicons.is_empty() && streamer {
-        let _ = writeln!(out, "new gFsMapIcons[{}];", mapicons.len());
+        let _ = writeln!(out, "new STREAMER_TAG_MAP_ICON:gFsMapIcons[{}];", mapicons.len());
     }
     if !gangzones.is_empty() {
         let _ = writeln!(out, "new gFsGangZones[{}];", gangzones.len());
@@ -208,7 +218,7 @@ pub fn generate_filterscript(spec: &MissionSpec, doc: &MapDocument) -> String {
     let _ = writeln!(out, "{{");
     let _ = writeln!(
         out,
-        "    printf(\"[Haumea] Loaded mission filterscript: {} ({}) — {} stages\", {});",
+        "    printf(\"[Haumea] Loaded mission filterscript: {} ({}) — {} stages (%d entities)\", {});",
         escape_pawn_string(&spec.title),
         slug,
         spec.stages.len(),
@@ -283,18 +293,24 @@ pub fn generate_filterscript(spec: &MissionSpec, doc: &MapDocument) -> String {
                     back_color_argb,
                     alignment,
                 } => {
-                    let fn_name = if streamer {
-                        "SetDynamicObjectMaterialText"
+                    if streamer {
+                        let _ = writeln!(
+                            out,
+                            "    SetDynamicObjectMaterialText(gFsObjects[{i}], {slot}, \"{}\", {material_size}, \"{}\", {font_size}, {}, 0x{font_color_argb:08X}, 0x{back_color_argb:08X}, {alignment});",
+                            escape_pawn_string(text),
+                            escape_pawn_string(font_face),
+                            if *bold { 1 } else { 0 }
+                        );
                     } else {
-                        "SetObjectMaterialText"
-                    };
-                    let _ = writeln!(
-                        out,
-                        "    {fn_name}(gFsObjects[{i}], {slot}, \"{}\", {material_size}, \"{}\", {font_size}, {}, 0x{font_color_argb:08X}, 0x{back_color_argb:08X}, {alignment});",
-                        escape_pawn_string(text),
-                        escape_pawn_string(font_face),
-                        if *bold { 1 } else { 0 }
-                    );
+                        // Native SA-MP/open.mp SetObjectMaterialText takes (objectid, text[], materialindex, ...)
+                        let _ = writeln!(
+                            out,
+                            "    SetObjectMaterialText(gFsObjects[{i}], \"{}\", {slot}, {material_size}, \"{}\", {font_size}, {}, 0x{font_color_argb:08X}, 0x{back_color_argb:08X}, {alignment});",
+                            escape_pawn_string(text),
+                            escape_pawn_string(font_face),
+                            if *bold { 1 } else { 0 }
+                        );
+                    }
                 }
             }
         }
@@ -352,9 +368,14 @@ pub fn generate_filterscript(spec: &MissionSpec, doc: &MapDocument) -> String {
             } else {
                 "ApplyActorAnimation"
             };
+            let (b_true, b_false) = if is_openmp {
+                ("true", "false")
+            } else {
+                ("1", "0")
+            };
             let _ = writeln!(
                 out,
-                "    {fn_name}(gFsActors[{i}], \"{}\", \"{}\", 4.1, true, false, false, false, 0);",
+                "    {fn_name}(gFsActors[{i}], \"{}\", \"{}\", 4.1, {b_true}, {b_false}, {b_false}, {b_false}, 0);",
                 escape_pawn_string(lib),
                 escape_pawn_string(name)
             );
@@ -364,7 +385,8 @@ pub fn generate_filterscript(spec: &MissionSpec, doc: &MapDocument) -> String {
     for (i, p) in pickups.iter().enumerate() {
         let ptype = p
             .extra
-            .get("type")
+            .get("pickup_type")
+            .or_else(|| p.extra.get("type"))
             .and_then(|s| s.parse::<i32>().ok())
             .unwrap_or(1);
         if streamer {
@@ -563,6 +585,7 @@ pub fn generate_filterscript(spec: &MissionSpec, doc: &MapDocument) -> String {
             &mut out,
             &st.on_enter,
             streamer,
+            is_openmp,
             &key_object_idx,
             &key_actor_idx,
             "            ",
@@ -587,6 +610,7 @@ pub fn generate_filterscript(spec: &MissionSpec, doc: &MapDocument) -> String {
             &mut out,
             &st.on_complete,
             streamer,
+            is_openmp,
             &key_object_idx,
             &key_actor_idx,
             "            ",
@@ -646,6 +670,7 @@ pub fn generate_filterscript(spec: &MissionSpec, doc: &MapDocument) -> String {
     let _ = writeln!(out, "    }}");
     let _ = writeln!(out, "    if (!strcmp(cmdtext, \"/stopmission\", true))");
     let _ = writeln!(out, "    {{");
+    let _ = writeln!(out, "        if (gMissionTimer[playerid] != -1) {{ KillTimer(gMissionTimer[playerid]); gMissionTimer[playerid] = -1; }}");
     let _ = writeln!(out, "        DisablePlayerCheckpoint(playerid);");
     let _ = writeln!(out, "        gMissionStage[playerid] = MISSION_STAGE_NONE;");
     let _ = writeln!(out, "        SendClientMessage(playerid, 0xFF6666FF, \"[Mission] Aborted.\");");
@@ -716,7 +741,12 @@ pub fn generate_filterscript(spec: &MissionSpec, doc: &MapDocument) -> String {
     let _ = writeln!(out, "}}\n");
 
     // Key press callback for Actor interaction (F / Y)
-    let _ = writeln!(out, "public OnPlayerKeyStateChange(playerid, KEY:newkeys, KEY:oldkeys)");
+    let key_sig = if is_openmp {
+        "public OnPlayerKeyStateChange(playerid, KEY:newkeys, KEY:oldkeys)"
+    } else {
+        "public OnPlayerKeyStateChange(playerid, newkeys, oldkeys)"
+    };
+    let _ = writeln!(out, "{key_sig}");
     let _ = writeln!(out, "{{");
     let _ = writeln!(out, "    if ((newkeys & KEY_YES) || (newkeys & KEY_SECONDARY_ATTACK))");
     let _ = writeln!(out, "    {{");
@@ -738,7 +768,12 @@ pub fn generate_filterscript(spec: &MissionSpec, doc: &MapDocument) -> String {
     let _ = writeln!(out, "}}\n");
 
     // Vehicle entry callback
-    let _ = writeln!(out, "public OnPlayerStateChange(playerid, PLAYER_STATE:newstate, PLAYER_STATE:oldstate)");
+    let state_sig = if is_openmp {
+        "public OnPlayerStateChange(playerid, PLAYER_STATE:newstate, PLAYER_STATE:oldstate)"
+    } else {
+        "public OnPlayerStateChange(playerid, newstate, oldstate)"
+    };
+    let _ = writeln!(out, "{state_sig}");
     let _ = writeln!(out, "{{");
     let _ = writeln!(out, "    if (newstate == PLAYER_STATE_DRIVER)");
     let _ = writeln!(out, "    {{");
@@ -827,10 +862,12 @@ pub fn generate_filterscript(spec: &MissionSpec, doc: &MapDocument) -> String {
     out
 }
 
+#[allow(clippy::too_many_arguments)]
 fn emit_actions(
     out: &mut String,
     actions: &[MissionAction],
     streamer: bool,
+    is_openmp: bool,
     key_object_idx: &BTreeMap<String, usize>,
     key_actor_idx: &BTreeMap<String, usize>,
     indent: &str,
@@ -896,12 +933,16 @@ fn emit_actions(
                     } else {
                         "ApplyActorAnimation"
                     };
+                    let (b_loop, b_false) = if is_openmp {
+                        (if *looped { "true" } else { "false" }, "false")
+                    } else {
+                        (if *looped { "1" } else { "0" }, "0")
+                    };
                     let _ = writeln!(
                         out,
-                        "{indent}{fn_name}(gFsActors[{aidx}], \"{}\", \"{}\", 4.1, {}, false, false, false, 0);",
+                        "{indent}{fn_name}(gFsActors[{aidx}], \"{}\", \"{}\", 4.1, {b_loop}, {b_false}, {b_false}, {b_false}, 0);",
                         escape_pawn_string(library),
-                        escape_pawn_string(name),
-                        if *looped { "true" } else { "false" }
+                        escape_pawn_string(name)
                     );
                 }
             }
@@ -967,6 +1008,9 @@ fn emit_actions(
                 let _ = writeln!(out, "{indent}SetCameraBehindPlayer(playerid);");
             }
             MissionAction::CompleteMission { summary } => {
+                let _ = writeln!(out, "{indent}if (gMissionTimer[playerid] != -1) {{ KillTimer(gMissionTimer[playerid]); gMissionTimer[playerid] = -1; }}");
+                let _ = writeln!(out, "{indent}DisablePlayerCheckpoint(playerid);");
+                let _ = writeln!(out, "{indent}gMissionStage[playerid] = MISSION_STAGE_NONE;");
                 if let Some(s) = summary {
                     let _ = writeln!(
                         out,
@@ -974,14 +1018,18 @@ fn emit_actions(
                         escape_pawn_string(s)
                     );
                 }
+                let _ = writeln!(out, "{indent}return 1;");
             }
             MissionAction::FailMission { reason } => {
+                let _ = writeln!(out, "{indent}if (gMissionTimer[playerid] != -1) {{ KillTimer(gMissionTimer[playerid]); gMissionTimer[playerid] = -1; }}");
+                let _ = writeln!(out, "{indent}DisablePlayerCheckpoint(playerid);");
                 let _ = writeln!(
                     out,
                     "{indent}SendClientMessage(playerid, 0xFF4444FF, \"[Mission Failed] {}\");",
                     escape_pawn_string(reason)
                 );
                 let _ = writeln!(out, "{indent}gMissionStage[playerid] = MISSION_STAGE_NONE;");
+                let _ = writeln!(out, "{indent}return 1;");
             }
         }
     }

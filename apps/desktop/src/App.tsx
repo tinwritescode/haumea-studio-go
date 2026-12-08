@@ -151,7 +151,60 @@ export function App() {
   );
 
   const lastRevisionRef = useRef(-1);
+  const lastMissionRevRef = useRef(-1);
   const lastGameMountKeyRef = useRef<string | null>(null);
+
+  const toggleLiveRecording = useCallback(() => {
+    if (isLiveRecording) {
+      mediaRecorderRef.current?.stop();
+      setIsLiveRecording(false);
+      return;
+    }
+    const canvas = viewportCanvasRef.current;
+    if (!canvas || typeof MediaRecorder === "undefined") {
+      setStatus("Live canvas recorder unavailable in this WebView.");
+      return;
+    }
+    try {
+      const stream = canvas.captureStream(30);
+      const mimeCandidates = [
+        "video/webm;codecs=vp9",
+        "video/webm;codecs=vp8",
+        "video/webm",
+        "video/mp4",
+      ];
+      const chosenMime =
+        typeof MediaRecorder.isTypeSupported === "function"
+          ? mimeCandidates.find((m) => MediaRecorder.isTypeSupported(m))
+          : undefined;
+      const rec = chosenMime
+        ? new MediaRecorder(stream, { mimeType: chosenMime })
+        : new MediaRecorder(stream);
+      const ext = chosenMime?.includes("mp4") ? "mp4" : "webm";
+      recordedChunksRef.current = [];
+      rec.ondataavailable = (ev) => {
+        if (ev.data.size > 0) recordedChunksRef.current.push(ev.data);
+      };
+      rec.onstop = () => {
+        const blob = new Blob(recordedChunksRef.current, {
+          type: chosenMime ?? "video/webm",
+        });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `haumea_live_${Date.now()}.${ext}`;
+        a.click();
+        window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+        setStatus(`Saved live ${ext.toUpperCase()} recording (${Math.round(blob.size / 1024)} KB).`);
+      };
+      mediaRecorderRef.current = rec;
+      rec.start();
+      setIsLiveRecording(true);
+      setStatus(`Recording live 3D viewport (.${ext}) — click Stop REC to save.`);
+    } catch (err: unknown) {
+      setStatus(`Live REC failed: ${String(err)}`);
+    }
+  }, [isLiveRecording]);
 
   const applySceneSnapshot = useCallback((next: SceneSnapshot) => {
     if (next.scene_revision <= lastRevisionRef.current) return;
@@ -171,9 +224,8 @@ export function App() {
         getEnvironment(),
         getViewSettings(),
         getMissionState(),
-        getSceneArchitecture(),
       ])
-        .then(([s, g, cam, env, view, ms, arch]) => {
+        .then(([s, g, cam, env, view, ms]) => {
           if (!active) return;
           applySceneSnapshot(s);
           const nextMountKey = g ? `${g.game_dir}#${g.mount_epoch}` : null;
@@ -190,7 +242,16 @@ export function App() {
           setShowCollision(view.collision);
           setMissionState(ms);
           setPlaySession(ms.play_session);
-          setArchitecture(arch);
+          // Skip heavy full-scene architecture raycasts during rapid 8Hz Play Mode ticks
+          const missionChanged = ms.mission_revision !== lastMissionRevRef.current;
+          if (!ms.play_session?.active || missionChanged) {
+            lastMissionRevRef.current = ms.mission_revision;
+            void getSceneArchitecture()
+              .then((arch) => {
+                if (active) setArchitecture(arch);
+              })
+              .catch(() => {});
+          }
         })
         .catch((err: unknown) => {
           if (active) setStatus(`Sync error: ${String(err)}`);
@@ -554,42 +615,7 @@ export function App() {
           <button
             type="button"
             className={isLiveRecording ? "rec-active" : ""}
-            onClick={() => {
-              if (isLiveRecording) {
-                mediaRecorderRef.current?.stop();
-                setIsLiveRecording(false);
-                return;
-              }
-              const canvas = viewportCanvasRef.current;
-              if (!canvas || typeof MediaRecorder === "undefined") {
-                setStatus("Live canvas recorder unavailable in this WebView.");
-                return;
-              }
-              try {
-                const stream = canvas.captureStream(30);
-                const rec = new MediaRecorder(stream, { mimeType: "video/webm" });
-                recordedChunksRef.current = [];
-                rec.ondataavailable = (ev) => {
-                  if (ev.data.size > 0) recordedChunksRef.current.push(ev.data);
-                };
-                rec.onstop = () => {
-                  const blob = new Blob(recordedChunksRef.current, { type: "video/webm" });
-                  const url = URL.createObjectURL(blob);
-                  const a = document.createElement("a");
-                  a.href = url;
-                  a.download = `haumea_live_${Date.now()}.webm`;
-                  a.click();
-                  window.setTimeout(() => URL.revokeObjectURL(url), 4000);
-                  setStatus(`Saved live WebM recording (${Math.round(blob.size / 1024)} KB).`);
-                };
-                mediaRecorderRef.current = rec;
-                rec.start();
-                setIsLiveRecording(true);
-                setStatus("Recording live 3D viewport (.webm) — click Stop REC to save.");
-              } catch (err: unknown) {
-                setStatus(`Live REC failed: ${String(err)}`);
-              }
-            }}
+            onClick={toggleLiveRecording}
           >
             {isLiveRecording ? "Stop REC" : "REC"}
           </button>
@@ -1053,21 +1079,23 @@ export function App() {
           onRecordVideo={async (mode) => {
             if (!tauri) return;
             setStatus(`Rendering ${mode} video via wgpu + ffmpeg…`);
-            const res = await pickAndRecordSceneVideo({ mode });
-            if (res) {
-              setStatus(
-                `Rendered ${res.frames_rendered} frames (${res.encoder}) -> ${res.output_path}`,
-              );
+            try {
+              const res = await pickAndRecordSceneVideo({ mode });
+              if (res) {
+                setStatus(
+                  `Rendered ${res.frames_rendered} frames (${res.encoder}) -> ${res.output_path}`,
+                );
+              } else {
+                setStatus("Video render canceled.");
+              }
+            } catch (err: unknown) {
+              setStatus(`Video render failed: ${String(err)}`);
+              throw err;
             }
           }}
           onToggleLiveWebmRecord={() => {
-            if (isLiveRecording) {
-              mediaRecorderRef.current?.stop();
-              setIsLiveRecording(false);
-            } else {
-              setStudioModalOpen(false);
-              setStatus("Use the REC button on the toolbar to start live WebM capture.");
-            }
+            setStudioModalOpen(false);
+            toggleLiveRecording();
           }}
         />
       )}

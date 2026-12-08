@@ -115,8 +115,9 @@ pub fn record_video(
     base_snapshot: &RenderSnapshot,
     req: &RecordRequest,
 ) -> Result<RecordResult, String> {
-    let width = req.width.clamp(160, 1280);
-    let height = req.height.clamp(90, 720);
+    // Enforce even dimensions so libx264 yuv420p encoding never fails on odd pixel sizes.
+    let width = req.width.clamp(160, 1280) & !1;
+    let height = req.height.clamp(90, 720) & !1;
     let fps = req.fps.clamp(4, 30);
 
     let frame_specs = build_frame_plan(base_snapshot, &req.mode, fps)?;

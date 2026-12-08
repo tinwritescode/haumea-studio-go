@@ -1026,7 +1026,7 @@ fn publish_mission(
             mission.start_position.z + 9.0,
         ];
         guard.mission = Some(mission);
-        guard.play_session = None;
+        guard.restore_play_snapshot();
         guard.bump_mission();
         guard.bump_scene();
         guard.bump_camera();
@@ -1073,6 +1073,7 @@ fn play_start(
     state: State<'_, AppState>,
 ) -> Result<PlaySession, String> {
     mutate_engine(&state.engine, |guard| {
+        guard.begin_play_snapshot();
         let mut session = PlaySession::start(
             guard.mission.as_ref(),
             &guard.document,
@@ -1104,7 +1105,7 @@ fn play_start(
 #[tauri::command]
 fn play_stop(state: State<'_, AppState>) -> Result<(), String> {
     mutate_engine(&state.engine, |guard| {
-        guard.play_session = None;
+        guard.restore_play_snapshot();
         guard.bump_scene();
         Ok(())
     })
@@ -1114,6 +1115,7 @@ fn play_stop(state: State<'_, AppState>) -> Result<(), String> {
 fn play_step(input: PlayInput, state: State<'_, AppState>) -> Result<PlaySession, String> {
     mutate_engine(&state.engine, |guard| {
         if guard.play_session.is_none() {
+            guard.begin_play_snapshot();
             guard.play_session = Some(PlaySession::start(
                 guard.mission.as_ref(),
                 &guard.document,

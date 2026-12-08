@@ -41,20 +41,26 @@ export function MissionStudioModal({
   const socketPath = missionState?.mcp_socket_path ?? "~/.cache/haumea-agent.sock";
   const mcpConfig = buildMcpClientConfigJson(socketPath);
 
-  const handlePublishDraft = async () => {
+  const runBusy = async (fn: () => Promise<void>) => {
     setErr(null);
     setBusy(true);
     try {
-      const parsed: unknown = JSON.parse(jsonDraft);
-      if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-        throw new Error("Mission JSON must be an object");
-      }
-      await onPublishMission(parsed as Record<string, unknown>);
+      await fn();
     } catch (e: unknown) {
       setErr(String(e));
     } finally {
       setBusy(false);
     }
+  };
+
+  const handlePublishDraft = async () => {
+    await runBusy(async () => {
+      const parsed: unknown = JSON.parse(jsonDraft);
+      if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+        throw new Error("Mission JSON must be an object");
+      }
+      await onPublishMission(parsed as Record<string, unknown>);
+    });
   };
 
   return (
@@ -109,12 +115,18 @@ export function MissionStudioModal({
                 disabled={!tauri || busy}
                 onClick={() => {
                   setJsonDraft(JSON.stringify(DEMO_GROVE_MISSION, null, 2));
-                  void onPublishMission(DEMO_GROVE_MISSION as unknown as Record<string, unknown>);
+                  void runBusy(() =>
+                    onPublishMission(DEMO_GROVE_MISSION as unknown as Record<string, unknown>),
+                  );
                 }}
               >
                 Load Grove Demo Mission
               </button>
-              <button type="button" disabled={!tauri} onClick={() => void onStartPlay()}>
+              <button
+                type="button"
+                disabled={!tauri || busy}
+                onClick={() => void runBusy(onStartPlay)}
+              >
                 Play Now
               </button>
             </div>
@@ -132,7 +144,11 @@ export function MissionStudioModal({
               }
             />
             <div className="action-row">
-              <button type="button" disabled={!tauri} onClick={() => void onSaveFilterscript()}>
+              <button
+                type="button"
+                disabled={!tauri || busy}
+                onClick={() => void runBusy(onSaveFilterscript)}
+              >
                 Save .pwn Filterscript…
               </button>
               <button
@@ -160,13 +176,25 @@ export function MissionStudioModal({
               <button type="button" onClick={onToggleLiveWebmRecord}>
                 {isLiveRecording ? "Stop Live REC (.webm)" : "Start Live REC (.webm)"}
               </button>
-              <button type="button" disabled={!tauri} onClick={() => void onRecordVideo("orbit")}>
+              <button
+                type="button"
+                disabled={!tauri || busy}
+                onClick={() => void runBusy(() => onRecordVideo("orbit"))}
+              >
                 Render 360 Orbit (.mp4)
               </button>
-              <button type="button" disabled={!tauri} onClick={() => void onRecordVideo("shot")}>
+              <button
+                type="button"
+                disabled={!tauri || busy}
+                onClick={() => void runBusy(() => onRecordVideo("shot"))}
+              >
                 Render Mission Shot (.mp4)
               </button>
-              <button type="button" disabled={!tauri} onClick={() => void onRecordVideo("replay")}>
+              <button
+                type="button"
+                disabled={!tauri || busy}
+                onClick={() => void runBusy(() => onRecordVideo("replay"))}
+              >
                 Render Playtest Replay (.mp4)
               </button>
             </div>

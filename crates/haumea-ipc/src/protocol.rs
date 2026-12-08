@@ -189,8 +189,8 @@ pub fn start_ipc_server(
                             let tok = Arc::clone(&token_arc);
                             spawn_bounded_worker(&active_workers, move || {
                                 let _ = stream.set_nonblocking(false);
-                                let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
-                                let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
+                                let _ = stream.set_read_timeout(Some(Duration::from_secs(120)));
+                                let _ = stream.set_write_timeout(Some(Duration::from_secs(120)));
                                 let _ = serve_stream(&mut stream, &st, Some(tok.as_str()));
                             });
                         }
@@ -314,6 +314,100 @@ pub fn process_request_text(
         .split_once('@')
         .map(|(_, a)| a)
         .unwrap_or("");
+
+    // Execute video-heavy commands outside `Mutex<EngineState>` so live Desktop UI never freezes
+    if command == "record_video" {
+        let (rev, prep) = {
+            let Ok(guard) = state.lock() else {
+                return serde_json::json!({
+                    "protocol_version": PROTOCOL_VERSION,
+                    "scene_revision": 0,
+                    "request_id": request_id,
+                    "ok": false,
+                    "error": "engine state lock poisoned",
+                });
+            };
+            (
+                guard.scene_revision,
+                crate::mission_ops::prepare_record_video(&guard, fields),
+            )
+        };
+        return match prep.and_then(|(snap, req)| crate::recorder::record_video(&snap, &req)) {
+            Ok(rec) => {
+                let mut body = match serde_json::to_value(rec) {
+                    Ok(serde_json::Value::Object(m)) => m,
+                    _ => serde_json::Map::new(),
+                };
+                body.insert("protocol_version".into(), serde_json::json!(PROTOCOL_VERSION));
+                body.insert("scene_revision".into(), serde_json::json!(rev));
+                body.insert("request_id".into(), serde_json::json!(request_id));
+                body.insert("ok".into(), serde_json::json!(true));
+                serde_json::Value::Object(body)
+            }
+            Err(err) => serde_json::json!({
+                "protocol_version": PROTOCOL_VERSION,
+                "scene_revision": rev,
+                "request_id": request_id,
+                "ok": false,
+                "error": err,
+            }),
+        };
+    }
+
+    if command == "playtest_run" {
+        let (rev, prep, notify_cb) = {
+            let Ok(mut guard) = state.lock() else {
+                return serde_json::json!({
+                    "protocol_version": PROTOCOL_VERSION,
+                    "scene_revision": 0,
+                    "request_id": request_id,
+                    "ok": false,
+                    "error": "engine state lock poisoned",
+                });
+            };
+            let res = crate::mission_ops::prepare_playtest_run(&mut guard, fields);
+            let rev = guard.scene_revision;
+            let cb = guard.take_notify();
+            (rev, res, cb)
+        };
+        if let Some(cb) = notify_cb {
+            cb();
+        }
+        return match prep {
+            Ok((report_json, deferred_rec)) => {
+                let recording = match deferred_rec {
+                    Some((snap, req)) => match crate::recorder::record_video(&snap, &req) {
+                        Ok(r) => serde_json::to_value(r).unwrap_or(serde_json::Value::Null),
+                        Err(err) => {
+                            return serde_json::json!({
+                                "protocol_version": PROTOCOL_VERSION,
+                                "scene_revision": rev,
+                                "request_id": request_id,
+                                "ok": false,
+                                "error": err,
+                            });
+                        }
+                    },
+                    None => serde_json::Value::Null,
+                };
+                serde_json::json!({
+                    "protocol_version": PROTOCOL_VERSION,
+                    "scene_revision": rev,
+                    "request_id": request_id,
+                    "ok": true,
+                    "report": report_json,
+                    "recording": recording,
+                })
+            }
+            Err(err) => serde_json::json!({
+                "protocol_version": PROTOCOL_VERSION,
+                "scene_revision": rev,
+                "request_id": request_id,
+                "ok": false,
+                "error": err,
+            }),
+        };
+    }
 
     let (response, notify_cb) = {
         let Ok(mut guard) = state.lock() else {

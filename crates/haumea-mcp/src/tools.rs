@@ -42,7 +42,7 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": "haumea_scene_batch",
-            "description": "Atomically edit the 3D scene (place elements, move/rotate, delete, apply materials, clear). Automatically manages IPC scratch sessions.",
+            "description": "Atomically edit the 3D scene (place elements, move/rotate, delete, clear). Automatically manages IPC scratch sessions and rolls back on error.",
             "inputSchema": {
                 "type": "object",
                 "required": ["operations"],
@@ -59,8 +59,8 @@ pub fn tool_definitions() -> Value {
                                 "x": { "type": "number" },
                                 "y": { "type": "number" },
                                 "z": { "type": "number" },
-                                "rx": { "type": "number", "default": 0.0 },
-                                "ry": { "type": "number", "default": 0.0 },
+                                "rx": { "type": "number", "default": 0.0, "description": "Used by `move` op." },
+                                "ry": { "type": "number", "default": 0.0, "description": "Used by `move` op." },
                                 "rz": { "type": "number", "default": 0.0 },
                                 "snap": { "type": "boolean", "default": true },
                                 "name": { "type": "string" },
@@ -201,11 +201,11 @@ pub fn tool_definitions() -> Value {
                     "shot": { "type": "object" },
                     "center": { "type": "array", "items": { "type": "number" } },
                     "radius": { "type": "number", "default": 24.0 },
-                    "height": { "type": "number", "default": 10.0 },
+                    "orbit_height": { "type": "number", "default": 10.0, "description": "Orbit camera altitude above center in meters." },
                     "duration_sec": { "type": "number", "default": 3.0 },
                     "caption": { "type": "string" },
                     "width": { "type": "integer", "default": 640 },
-                    "height_px": { "type": "integer", "default": 360 },
+                    "height_px": { "type": "integer", "default": 360, "description": "Output video height in pixels." },
                     "fps": { "type": "integer", "default": 12 },
                     "burn_hud": { "type": "boolean", "default": true },
                     "show_collision": { "type": "boolean", "default": false },
@@ -215,7 +215,7 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": "haumea_capture_view",
-            "description": "Capture a single high-resolution wgpu 3D screenshot PNG at an optional camera pose (or current editor/play camera).",
+            "description": "Capture a single 960x540 wgpu 3D screenshot PNG at an optional camera pose (or current editor/play camera).",
             "inputSchema": {
                 "type": "object",
                 "required": ["output_path"],
@@ -224,8 +224,6 @@ pub fn tool_definitions() -> Value {
                     "position": { "type": "array", "items": { "type": "number" } },
                     "target": { "type": "array", "items": { "type": "number" } },
                     "fov": { "type": "number", "default": 60.0 },
-                    "width": { "type": "integer", "default": 1280 },
-                    "height": { "type": "integer", "default": 720 },
                     "show_collision": { "type": "boolean", "default": false }
                 }
             }

@@ -98,6 +98,8 @@ pub struct EngineState {
     pub document: MapDocument,
     pub mission: Option<MissionSpec>,
     pub play_session: Option<PlaySession>,
+    pub pre_play_document: Option<MapDocument>,
+    pub pre_play_camera: Option<CameraState>,
     pub last_playtest: Option<PlaytestReport>,
     pub scene_revision: u32,
     pub camera_revision: u32,
@@ -129,6 +131,8 @@ impl Default for EngineState {
             document: MapDocument::new("untitled", PawnFormat::Streamer),
             mission: None,
             play_session: None,
+            pre_play_document: None,
+            pre_play_camera: None,
             last_playtest: None,
             scene_revision: 0,
             camera_revision: 0,
@@ -168,6 +172,29 @@ impl EngineState {
     pub fn bump_mission(&mut self) {
         self.mission_revision = self.mission_revision.wrapping_add(1);
         self.pending_notify = true;
+    }
+
+    /// Snapshots the editor document and camera before entering Play Mode so live play
+    /// mutations (driving vehicles, MoveObject, PlayActorAnim) never pollute undo history.
+    pub fn begin_play_snapshot(&mut self) {
+        if self.pre_play_document.is_none() {
+            self.pre_play_document = Some(self.document.clone());
+        }
+        if self.pre_play_camera.is_none() {
+            self.pre_play_camera = Some(self.camera.clone());
+        }
+    }
+
+    /// Restores the pre-play editor document and camera when leaving Play Mode.
+    pub fn restore_play_snapshot(&mut self) {
+        if let Some(doc) = self.pre_play_document.take() {
+            self.document = doc;
+        }
+        if let Some(cam) = self.pre_play_camera.take() {
+            self.camera = cam;
+            self.bump_camera();
+        }
+        self.play_session = None;
     }
 
     /// Consumes a pending change notification so the caller can invoke `on_change` AFTER
