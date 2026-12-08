@@ -1021,7 +1021,7 @@ export function SceneViewport({
         void loadCachedTexture(
           slot0.txd_name,
           slot0.texture_name,
-          slot0.source_model >= 0 ? slot0.source_model : undefined,
+          slot0.source_model !== -1 ? slot0.source_model : undefined,
         ).then((tex) => {
           if (gen !== mountGenRef.current || !tex) return;
           if (targetMesh.material !== mat) return;

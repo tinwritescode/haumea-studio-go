@@ -4,9 +4,11 @@ use crate::protocol::{
 };
 use crate::renderer::{is_gpu_renderer_active, render_asset_preview_rgba, render_scene_rgba};
 use crate::state::EngineState;
+use haumea_core::col::ray_aabb;
 use haumea_core::game::{GameMount, read_text_lossy};
 use haumea_core::mapcheck::{
-    GroundStatus, evaluate_ground_support, run_map_check, snap_z_for_element,
+    BURIED_THRESHOLD_M, FLOATING_THRESHOLD_M, GroundStatus, element_ground_offset,
+    evaluate_ground_support, run_map_check, snap_z_for_element,
 };
 use haumea_core::math::{RotationDegrees, Vec3, rotation_degrees_to_basis};
 use haumea_core::pawn::{export_pawn, parse_map_file, parse_pawn};
@@ -2301,20 +2303,28 @@ pub fn handle_command(
                 return err_envelope(state, req_id, format!("instance not found: {id}"));
             };
             let grid_size = parse_i32_arg(fields, 1, 3).clamp(1, 9);
-            let ground_off = state
-                .game
-                .as_ref()
-                .and_then(|g| g.get_collision(obj.model_id))
-                .map(|c| c.ground_offset())
-                .unwrap_or(0.0);
-            let support_z = obj.position.z - ground_off;
-            let gz = state
-                .game
-                .as_ref()
-                .and_then(|g| g.ground_z_at(obj.position.x, obj.position.y, support_z))
-                .map(|(z, _)| z)
-                .unwrap_or(support_z);
-            let clearance = support_z - gz;
+            let (ground_off, support_z, gz, clearance, eval_status, allow_floating) =
+                if let Some(ref game) = state.game {
+                    let off = element_ground_offset(obj, game);
+                    let eval = evaluate_ground_support(
+                        obj,
+                        state.document.objects(),
+                        state.document.removals(),
+                        game,
+                    );
+                    let bottom_z = obj.position.z - off;
+                    let found_gz = eval.support_z.unwrap_or(bottom_z);
+                    (
+                        off,
+                        bottom_z,
+                        found_gz,
+                        eval.clearance,
+                        eval.status,
+                        eval.explicitly_floating,
+                    )
+                } else {
+                    (0.0, obj.position.z, obj.position.z, 0.0, GroundStatus::Grounded, false)
+                };
             ok_envelope(
                 state,
                 req_id,
@@ -2322,7 +2332,7 @@ pub fn handle_command(
                     "instance_id": id,
                     "analysis": {
                         "sample_count": grid_size * grid_size,
-                        "missing_samples": 0,
+                        "missing_samples": usize::from(eval_status == GroundStatus::NoGroundBelow),
                         "min_clearance": clearance,
                         "max_clearance": clearance,
                         "support_relief": 0.0,
@@ -2337,7 +2347,7 @@ pub fn handle_command(
                             "normal": [0.0, 0.0, 1.0],
                         }]
                     },
-                    "support_evaluation": default_support_eval("prop", grid_size, clearance),
+                    "support_evaluation": build_support_eval("prop", grid_size, clearance, eval_status, allow_floating),
                 })),
             )
         }
@@ -2843,21 +2853,39 @@ pub fn handle_command(
 }
 
 fn default_support_eval(profile: &str, grid: i32, clearance: f64) -> Value {
-    let floating = clearance > 0.15;
-    let embedded = clearance < -0.25;
+    let status = if clearance > FLOATING_THRESHOLD_M {
+        GroundStatus::Floating
+    } else if clearance < BURIED_THRESHOLD_M {
+        GroundStatus::Buried
+    } else {
+        GroundStatus::Grounded
+    };
+    build_support_eval(profile, grid, clearance, status, false)
+}
+
+fn build_support_eval(
+    profile: &str,
+    grid: i32,
+    clearance: f64,
+    status: GroundStatus,
+    allow_floating: bool,
+) -> Value {
+    let floating = matches!(status, GroundStatus::Floating | GroundStatus::NoGroundBelow);
+    let embedded = status == GroundStatus::Buried;
     json!({
         "contract": "terrain-support-v1",
         "profile": profile,
         "sample_grid": grid,
-        "max_floating_clearance": 0.15,
-        "max_penetration": 0.25,
+        "max_floating_clearance": FLOATING_THRESHOLD_M,
+        "max_penetration": -BURIED_THRESHOLD_M,
         "max_support_relief": 0.40,
         "analyzed": true,
         "valid": !floating && !embedded,
         "floating": floating,
         "embedded": embedded,
+        "allow_floating": allow_floating,
         "unsupported_relief": false,
-        "missing_support": false,
+        "missing_support": status == GroundStatus::NoGroundBelow,
         "min_clearance": clearance,
         "max_clearance": clearance,
         "support_relief": 0.0,
@@ -2985,7 +3013,15 @@ fn raycast_screen_grid(state: &EngineState, cols: i32, rows: i32) -> Vec<Value> 
                     col.raycast_local(local_origin, local_dir, best_t)
                         .map(|h| (h.t, h.normal))
                 } else {
-                    ray_aabb_local(local_origin, local_dir, Vec3::new(-0.5, -0.5, -0.5), Vec3::new(0.5, 0.5, 0.5), best_t)
+                    ray_aabb(
+                        local_origin,
+                        local_dir,
+                        Vec3::new(-0.5, -0.5, -0.5),
+                        Vec3::new(0.5, 0.5, 0.5),
+                        best_t,
+                    )
+                    .filter(|h| h.t > 1e-4)
+                    .map(|h| (h.t, h.normal))
                 };
 
                 if let Some((t, ln)) = hit_res
@@ -3021,45 +3057,4 @@ fn raycast_screen_grid(state: &EngineState, cols: i32, rows: i32) -> Vec<Value> 
         }
     }
     samples
-}
-
-fn ray_aabb_local(
-    origin: Vec3,
-    dir: Vec3,
-    min: Vec3,
-    max: Vec3,
-    max_t: f64,
-) -> Option<(f64, Vec3)> {
-    let mut tmin = 0.0f64;
-    let mut tmax = max_t;
-    let mut hit_normal = Vec3::new(0.0, 0.0, 1.0);
-    let axes = [
-        (origin.x, dir.x, min.x, max.x, Vec3::new(-1.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0)),
-        (origin.y, dir.y, min.y, max.y, Vec3::new(0.0, -1.0, 0.0), Vec3::new(0.0, 1.0, 0.0)),
-        (origin.z, dir.z, min.z, max.z, Vec3::new(0.0, 0.0, -1.0), Vec3::new(0.0, 0.0, 1.0)),
-    ];
-    for (o, d, bmin, bmax, n_lo, n_hi) in axes {
-        if d.abs() < 1e-9 {
-            if o < bmin || o > bmax {
-                return None;
-            }
-        } else {
-            let inv = 1.0 / d;
-            let (mut t1, mut t2, n1, n2) = ((bmin - o) * inv, (bmax - o) * inv, n_lo, n_hi);
-            let mut n = n1;
-            if t1 > t2 {
-                std::mem::swap(&mut t1, &mut t2);
-                n = n2;
-            }
-            if t1 > tmin {
-                tmin = t1;
-                hit_normal = n;
-            }
-            tmax = tmax.min(t2);
-            if tmin > tmax {
-                return None;
-            }
-        }
-    }
-    (tmin > 1e-4 && tmin < max_t).then_some((tmin, hit_normal))
 }

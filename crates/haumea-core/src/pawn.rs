@@ -786,6 +786,19 @@ pub fn parse_pawn(map_name: &str, source: &str) -> PawnParseOutput {
                     obj.rotation.z = ang;
                 }
             }
+            "NPC_ApplyAnimation" => {
+                if args.len() >= 3
+                    && let (Some(&id), Some(lib), Some(name)) = (
+                        var_bindings.get(args[0].trim()),
+                        parse_pawn_string(args[1]),
+                        parse_pawn_string(args[2]),
+                    )
+                    && let Some(obj) = document.objects_mut().iter_mut().find(|o| o.id == id)
+                {
+                    obj.extra.insert("anim_lib".into(), lib);
+                    obj.extra.insert("anim_name".into(), name);
+                }
+            }
             "CreateDynamicCircle"
             | "CreateDynamicCylinder"
             | "CreateDynamicSphere"
@@ -1280,6 +1293,18 @@ fn write_element_call(
                 obj.position.x, obj.position.y, obj.position.z
             );
             let _ = writeln!(out, "\tNPC_SetFacingAngle({var}, {:.6});", obj.rotation.z);
+            if let (Some(lib), Some(name)) =
+                (obj.extra.get("anim_lib"), obj.extra.get("anim_name"))
+                && !lib.is_empty()
+                && !name.is_empty()
+            {
+                let _ = writeln!(
+                    out,
+                    "\tNPC_ApplyAnimation({var}, \"{}\", \"{}\", 4.1, true, false, false, false, 0);",
+                    escape_pawn_string(lib),
+                    escape_pawn_string(name),
+                );
+            }
         }
         ElementKind::Pathpoint => {
             let path_key = obj

@@ -10,7 +10,10 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use thiserror::Error;
+
+static NEXT_MOUNT_EPOCH: AtomicU64 = AtomicU64::new(1);
 
 const WORLD_MIN: f64 = -20_000.0;
 const WORLD_SPAN: f64 = 40_000.0;
@@ -43,6 +46,8 @@ pub struct GameSummary {
     pub custom_model_count: usize,
     #[serde(default)]
     pub anim_library_count: usize,
+    #[serde(default)]
+    pub mount_epoch: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -81,6 +86,7 @@ pub struct GameMount {
     anim_img: Option<ImgArchive>,
     anim_libraries: Vec<String>,
     has_samp_assets: bool,
+    mount_epoch: u64,
 }
 
 impl GameMount {
@@ -308,6 +314,7 @@ impl GameMount {
             anim_img,
             anim_libraries,
             has_samp_assets,
+            mount_epoch: NEXT_MOUNT_EPOCH.fetch_add(1, Ordering::Relaxed),
         })
     }
 
@@ -418,6 +425,9 @@ impl GameMount {
             }
         }
 
+        if registered > 0 {
+            self.mount_epoch = NEXT_MOUNT_EPOCH.fetch_add(1, Ordering::Relaxed);
+        }
         registered
     }
 
@@ -480,6 +490,12 @@ impl GameMount {
         &self.game_dir
     }
 
+    /// Monotonic epoch bumped on every `GameMount::open` and `mount_workspace_models` call so
+    /// downstream GPU/WebGL2 asset caches invalidate reliably even when `game_dir` is unchanged.
+    pub fn mount_epoch(&self) -> u64 {
+        self.mount_epoch
+    }
+
     pub fn summary(&self) -> GameSummary {
         GameSummary {
             game_dir: self.game_dir.display().to_string(),
@@ -491,6 +507,7 @@ impl GameMount {
             has_samp_assets: self.has_samp_assets,
             custom_model_count: self.custom_dff_paths.len(),
             anim_library_count: self.anim_libraries.len(),
+            mount_epoch: self.mount_epoch,
         }
     }
 
@@ -660,8 +677,16 @@ impl GameMount {
             if results.len() >= limit {
                 break;
             }
-            let Ok(Some(bytes)) = self.read_archive_file(&format!("{txd_lower}.txd")) else {
-                continue;
+            let bytes = if let Some(loose_path) = self.loose_txd_paths.get(&txd_lower) {
+                match fs::read(loose_path) {
+                    Ok(b) => b,
+                    Err(_) => continue,
+                }
+            } else {
+                match self.read_archive_file(&format!("{txd_lower}.txd")) {
+                    Ok(Some(b)) => b,
+                    _ => continue,
+                }
             };
             let Ok(txd) = parse_txd(&bytes) else {
                 continue;

@@ -857,9 +857,24 @@ fn map_check_warns_on_floating_elements_unless_explicitly_exempt() {
         GroundStatus::Exempt
     );
 
-    // Verify @float roundtrips cleanly through Pawn export/import
+    // Verify @float and NPC_ApplyAnimation roundtrip cleanly through Pawn export/import
+    let mut npc_extra = BTreeMap::new();
+    npc_extra.insert("allow_floating".into(), "1".into());
+    npc_extra.insert("anim_lib".into(), "DANCING".into());
+    npc_extra.insert("anim_name".into(), "dnce_M_a".into());
+    doc.add_element(
+        ElementKind::Npc,
+        280,
+        Vec3::new(1479.55, -1639.61, gz + 5.0),
+        RotationDegrees::new(0.0, 0.0, 90.0),
+        npc_extra,
+    );
     let pawn = export_pawn(&doc);
     assert!(pawn.contains("@float"), "expected @float tag in exported Pawn:\n{pawn}");
+    assert!(
+        pawn.contains("NPC_ApplyAnimation("),
+        "expected NPC_ApplyAnimation in exported Pawn:\n{pawn}"
+    );
     let reparsed = parse_pawn("grounding_check", &pawn).document;
     let reparsed_obj = reparsed
         .objects()
@@ -869,5 +884,22 @@ fn map_check_warns_on_floating_elements_unless_explicitly_exempt() {
     assert_eq!(
         reparsed_obj.extra.get("allow_floating").map(String::as_str),
         Some("1")
+    );
+    let reparsed_npc = reparsed
+        .objects()
+        .iter()
+        .find(|o| o.kind == ElementKind::Npc)
+        .expect("reparsed npc");
+    assert_eq!(
+        reparsed_npc.extra.get("allow_floating").map(String::as_str),
+        Some("1")
+    );
+    assert_eq!(
+        reparsed_npc.extra.get("anim_lib").map(String::as_str),
+        Some("DANCING")
+    );
+    assert_eq!(
+        reparsed_npc.extra.get("anim_name").map(String::as_str),
+        Some("dnce_M_a")
     );
 }

@@ -151,24 +151,24 @@ struct SceneGeometryPack {
 }
 
 struct AssetCache {
-    game_dir: String,
+    mount_epoch: u64,
     models: HashMap<i32, Option<Arc<DffModel>>>,
     textures: HashMap<(String, String), Option<Arc<DecodedTexture>>>,
 }
 
 impl AssetCache {
-    fn new(game_dir: String) -> Self {
+    fn new() -> Self {
         Self {
-            game_dir,
+            mount_epoch: 0,
             models: HashMap::new(),
             textures: HashMap::new(),
         }
     }
 
     fn sync_game(&mut self, game: &GameMount) {
-        let dir = game.game_dir().display().to_string();
-        if self.game_dir != dir {
-            self.game_dir = dir;
+        let epoch = game.mount_epoch();
+        if self.mount_epoch != epoch {
+            self.mount_epoch = epoch;
             self.models.clear();
             self.textures.clear();
         }
@@ -216,7 +216,7 @@ struct GpuContext {
     sampler: wgpu::Sampler,
     white_bg: wgpu::BindGroup,
     tex_bgs: HashMap<(String, String), wgpu::BindGroup>,
-    tex_game_dir: String,
+    tex_mount_epoch: u64,
 }
 
 impl GpuContext {
@@ -435,7 +435,7 @@ impl GpuContext {
             sampler,
             white_bg,
             tex_bgs: HashMap::new(),
-            tex_game_dir: String::new(),
+            tex_mount_epoch: 0,
         })
     }
 
@@ -446,9 +446,9 @@ impl GpuContext {
         txd: &str,
         name: &str,
     ) -> Option<&wgpu::BindGroup> {
-        let dir = game.game_dir().display().to_string();
-        if self.tex_game_dir != dir {
-            self.tex_game_dir = dir;
+        let epoch = game.mount_epoch();
+        if self.tex_mount_epoch != epoch {
+            self.tex_mount_epoch = epoch;
             self.tex_bgs.clear();
         }
         let key = (txd.to_ascii_lowercase(), name.to_ascii_lowercase());
@@ -764,7 +764,7 @@ fn global_renderer() -> &'static Mutex<RendererSingleton> {
     INSTANCE.get_or_init(|| {
         Mutex::new(RendererSingleton {
             gpu: GpuContext::try_new(),
-            cache: AssetCache::new(String::new()),
+            cache: AssetCache::new(),
         })
     })
 }
@@ -1373,7 +1373,7 @@ fn append_dff_geometries(
                             && !clean_txd.eq_ignore_ascii_case("none")
                         {
                             clean_txd.to_string()
-                        } else if *source_model >= 0 {
+                        } else if *source_model != -1 {
                             game.get_model(*source_model)
                                 .map(|m| m.txd_name.clone())
                                 .unwrap_or_else(|| default_txd.to_string())

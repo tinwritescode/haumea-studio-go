@@ -57,17 +57,24 @@ export function InspectorPanel({
   const [matBgColor, setMatBgColor] = useState("#102030");
   const [removeRadius, setRemoveRadius] = useState("2.0");
 
+  const isObjectSelected = selectedObj?.kind === "object";
   useEffect(() => {
-    if (!tauri || !gameMounted || !selectedObj || selectedObj.kind !== "object" || matTab !== "texture") {
+    if (!tauri || !gameMounted || !isObjectSelected || matTab !== "texture") {
       return;
     }
+    let cancelled = false;
     const handle = window.setTimeout(() => {
       void searchTextures(texQuery, 24)
-        .then(setTexResults)
+        .then((res) => {
+          if (!cancelled) setTexResults(res);
+        })
         .catch(() => {});
     }, 180);
-    return () => window.clearTimeout(handle);
-  }, [tauri, gameMounted, selectedObj, matTab, texQuery]);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(handle);
+    };
+  }, [tauri, gameMounted, isObjectSelected, matTab, texQuery]);
 
   if (pickedWorld) {
     return (

@@ -100,6 +100,7 @@ export const GameSummarySchema = z.object({
   has_samp_assets: z.boolean(),
   custom_model_count: z.number().int().nonnegative().default(0),
   anim_library_count: z.number().int().nonnegative().default(0),
+  mount_epoch: z.number().int().nonnegative().default(0),
 });
 
 export const CameraStateSchema = z.object({
@@ -589,6 +590,13 @@ export function isElementExplicitlyFloating(obj: PlacedObject): boolean {
     return true;
   }
   return false;
+}
+
+/** Parses a numeric string preserving `0` and falling back only when blank or non-finite. */
+export function parseFiniteFloat(raw: string | undefined, fallback: number): number {
+  if (raw === undefined || raw.trim() === "") return fallback;
+  const n = Number.parseFloat(raw);
+  return Number.isFinite(n) ? n : fallback;
 }
 
 export interface SampTextSegment {

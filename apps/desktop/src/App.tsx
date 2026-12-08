@@ -54,6 +54,7 @@ import {
   type SceneSnapshot,
   type Vec3,
   defaultModelForKind,
+  parseFiniteFloat,
 } from "./domain";
 import { type AnimPlaybackState, SceneViewport } from "./viewport/SceneViewport";
 
@@ -128,7 +129,7 @@ export function App() {
   );
 
   const lastRevisionRef = useRef(-1);
-  const lastGameDirRef = useRef<string | null>(null);
+  const lastGameMountKeyRef = useRef<string | null>(null);
 
   const applySceneSnapshot = useCallback((next: SceneSnapshot) => {
     if (next.scene_revision <= lastRevisionRef.current) return;
@@ -151,9 +152,9 @@ export function App() {
         .then(([s, g, cam, env, view]) => {
           if (!active) return;
           applySceneSnapshot(s);
-          const nextDir = g?.game_dir ?? null;
-          if (nextDir !== lastGameDirRef.current) {
-            lastGameDirRef.current = nextDir;
+          const nextMountKey = g ? `${g.game_dir}#${g.mount_epoch}` : null;
+          if (nextMountKey !== lastGameMountKeyRef.current) {
+            lastGameMountKeyRef.current = nextMountKey;
             setGameVersion((v) => v + 1);
           }
           setGame(g);
@@ -213,9 +214,15 @@ export function App() {
   // Load animations inside selected IFP library
   useEffect(() => {
     if (!tauri || !game || !selectedAnimLib) return;
+    let cancelled = false;
     void listAnimsInLibrary(selectedAnimLib)
-      .then(setAnims)
+      .then((list) => {
+        if (!cancelled) setAnims(list);
+      })
       .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
   }, [tauri, game, selectedAnimLib]);
 
   // Live grounding validation whenever scene or GTA mount changes
@@ -249,7 +256,7 @@ export function App() {
     try {
       const summary = await pickAndMountGameDir();
       if (!summary) return;
-      lastGameDirRef.current = summary.game_dir;
+      lastGameMountKeyRef.current = `${summary.game_dir}#${summary.mount_epoch}`;
       setGame(summary);
       setGameVersion((v) => v + 1);
       setStatus(
@@ -348,10 +355,10 @@ export function App() {
       }
       const existing = objectsRef.current.find((o) => o.id === id);
       if (existing?.kind === "gangzone") {
-        const minX = Number.parseFloat(existing.extra.min_x ?? "") || existing.position.x - 10;
-        const maxX = Number.parseFloat(existing.extra.max_x ?? "") || existing.position.x + 10;
-        const minY = Number.parseFloat(existing.extra.min_y ?? "") || existing.position.y - 10;
-        const maxY = Number.parseFloat(existing.extra.max_y ?? "") || existing.position.y + 10;
+        const minX = parseFiniteFloat(existing.extra.min_x, existing.position.x - 10);
+        const maxX = parseFiniteFloat(existing.extra.max_x, existing.position.x + 10);
+        const minY = parseFiniteFloat(existing.extra.min_y, existing.position.y - 10);
+        const maxY = parseFiniteFloat(existing.extra.max_y, existing.position.y + 10);
         const dx = position.x - (minX + maxX) * 0.5;
         const dy = position.y - (minY + maxY) * 0.5;
         void updateObjectTransform({ id, position, rotation })
@@ -810,11 +817,11 @@ export function App() {
               <button
                 type="button"
                 onClick={() => {
-                  const x = Number.parseFloat(teleportModal.x) || 0;
-                  const y = Number.parseFloat(teleportModal.y) || 0;
-                  const z = Number.parseFloat(teleportModal.z) || 14;
+                  const x = parseFiniteFloat(teleportModal.x, 0);
+                  const y = parseFiniteFloat(teleportModal.y, 0);
+                  const z = parseFiniteFloat(teleportModal.z, 14);
                   setTeleportModal(null);
-                  void handleTeleport(x, y, z, 0);
+                  void handleTeleport(x, y, z);
                 }}
               >
                 Teleport
