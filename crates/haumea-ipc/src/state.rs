@@ -189,6 +189,7 @@ impl EngineState {
     pub fn restore_play_snapshot(&mut self) {
         if let Some(doc) = self.pre_play_document.take() {
             self.document = doc;
+            self.bump_scene();
         }
         if let Some(cam) = self.pre_play_camera.take() {
             self.camera = cam;

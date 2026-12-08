@@ -75,6 +75,9 @@ fn cmd_mission_publish(state: &mut EngineState, fields: &[&str]) -> Result<Map<S
         .and_then(Value::as_bool)
         .unwrap_or(true);
 
+    // Exit active Play Mode and restore the pre-play document BEFORE syncing the new mission.
+    state.restore_play_snapshot();
+
     let mut entity_ids = std::collections::BTreeMap::new();
     if sync_entities {
         entity_ids = sync_mission_entities_to_document(
@@ -156,7 +159,6 @@ fn cmd_mission_publish(state: &mut EngineState, fields: &[&str]) -> Result<Map<S
     );
 
     state.mission = Some(spec.clone());
-    state.restore_play_snapshot();
     state.bump_mission();
     state.bump_scene();
     state.bump_camera();

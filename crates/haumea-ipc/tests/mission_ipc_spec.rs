@@ -145,5 +145,51 @@ fn ipc_mission_publish_architecture_playtest_and_record_video() {
     assert_eq!(state.lock().unwrap().camera.position, before_cam);
     assert_eq!(state.lock().unwrap().document.undo_len(), before_undo);
 
+    // S6 regression: publishing a new mission while Play Mode is active must NOT clobber its entities or camera
+    let _ = client.send_json("play_start", &json!({ "auto_start_command": true })).expect("play_start2");
+    let publish_during_play = client
+        .send_json(
+            "mission_publish",
+            &json!({
+                "mission": {
+                    "id": "live_override",
+                    "title": "Live Override",
+                    "command": "/override",
+                    "format": "streamer",
+                    "start_position": { "x": 100.0, "y": 200.0, "z": 15.0 },
+                    "entities": [
+                        {
+                            "key": "fresh_marker",
+                            "kind": "object",
+                            "model_id": 19353,
+                            "position": { "x": 102.0, "y": 200.0, "z": 15.0 },
+                            "snap_to_ground": false
+                        }
+                    ],
+                    "stages": [
+                        {
+                            "id": "s1",
+                            "title": "Done",
+                            "objective": "Reach point",
+                            "trigger": { "kind": "enter_checkpoint", "position": { "x": 102.0, "y": 200.0, "z": 15.0 }, "radius": 3.0 }
+                        }
+                    ]
+                }
+            }),
+        )
+        .expect("publish_during_play");
+    assert_eq!(publish_during_play["ok"], true);
+    let g = state.lock().unwrap();
+    assert!(g.play_session.is_none());
+    assert!(
+        g.document
+            .objects()
+            .iter()
+            .any(|o| o.extra.get("mission_key").map(String::as_str) == Some("fresh_marker")),
+        "newly published mission entity must survive publishing while Play Mode was active"
+    );
+    assert_eq!(g.camera.target, [100.0, 200.0, 16.0]);
+    drop(g);
+
     handle.stop();
 }

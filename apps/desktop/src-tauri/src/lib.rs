@@ -1002,6 +1002,8 @@ fn publish_mission(
 ) -> Result<MissionStateResponse, String> {
     mission.id = sanitize_mission_id(&mission.id);
     mutate_engine(&state.engine, |guard| {
+        // Exit active Play Mode and restore pre-play document BEFORE syncing the new mission.
+        guard.restore_play_snapshot();
         if sync_entities.unwrap_or(true) {
             let _ = sync_mission_entities_to_document(
                 &mission,
@@ -1026,7 +1028,6 @@ fn publish_mission(
             mission.start_position.z + 9.0,
         ];
         guard.mission = Some(mission);
-        guard.restore_play_snapshot();
         guard.bump_mission();
         guard.bump_scene();
         guard.bump_camera();
