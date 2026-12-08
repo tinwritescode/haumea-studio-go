@@ -1185,13 +1185,24 @@ fn build_scene_geometry(
                 continue;
             }
             ElementKind::Mapicon => {
+                let rgba = obj
+                    .extra
+                    .get("color")
+                    .and_then(|s| parse_samp_rgba_color(s))
+                    .unwrap_or([250, 200, 40, 230]);
+                let color = [
+                    rgba[0] as f32 / 255.0,
+                    rgba[1] as f32 / 255.0,
+                    rgba[2] as f32 / 255.0,
+                    (rgba[3] as f32 / 255.0).clamp(0.4, 0.95),
+                ];
                 append_box(
                     &mut batches_map,
                     pos,
                     basis,
                     [-0.4, -0.4, 0.0],
                     [0.4, 0.4, 1.1],
-                    [0.98, 0.78, 0.16, 0.9],
+                    color,
                     true,
                     true,
                 );

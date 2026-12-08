@@ -187,6 +187,13 @@ pub fn parse_pawn(map_name: &str, source: &str) -> PawnParseOutput {
         || source.contains("CreateDynamicPickup")
         || source.contains("CreateDynamicActor")
         || source.contains("CreateDynamic3DTextLabel")
+        || source.contains("CreateDynamicMapIcon")
+        || source.contains("CreateDynamicCircle")
+        || source.contains("CreateDynamicCylinder")
+        || source.contains("CreateDynamicSphere")
+        || source.contains("CreateDynamicRectangle")
+        || source.contains("CreateDynamicCuboid")
+        || source.contains("CreateDynamicCube")
         || source.contains("#include <streamer>");
 
     let mut document = MapDocument::new(
@@ -432,7 +439,7 @@ pub fn parse_pawn(map_name: &str, source: &str) -> PawnParseOutput {
                                 args.get(12)
                                     .and_then(|s| parse_f64(s))
                                     .map(|v| v as f32)
-                                    .unwrap_or(dd as f32),
+                                    .unwrap_or(200.0),
                             )
                         } else {
                             (
@@ -1186,6 +1193,11 @@ fn write_element_call(
                 .unwrap_or("0xFFFFFFFF");
             match format {
                 PawnFormat::Native => {
+                    let dd = if obj.draw_distance > 0.0 {
+                        obj.draw_distance
+                    } else {
+                        25.0
+                    };
                     let _ = writeln!(
                         out,
                         "\tCreate3DTextLabel(\"{}\", {color}, {:.6}, {:.6}, {:.6}, {:.2}, {}, 1);{comment}",
@@ -1193,7 +1205,7 @@ fn write_element_call(
                         obj.position.x,
                         obj.position.y,
                         obj.position.z,
-                        obj.draw_distance.max(10.0),
+                        dd,
                         obj.world_id
                     );
                 }
@@ -2018,8 +2030,17 @@ fn parse_u32(token: &str) -> Option<u32> {
 
 fn parse_f64(token: &str) -> Option<f64> {
     let t = token.trim();
-    if t.starts_with("STREAMER_") {
-        return Some(300.0);
+    match t {
+        "STREAMER_OBJECT_SD" => return Some(300.0),
+        "STREAMER_OBJECT_DD" => return Some(0.0),
+        "STREAMER_PICKUP_SD"
+        | "STREAMER_CP_SD"
+        | "STREAMER_RACE_CP_SD"
+        | "STREAMER_MAP_ICON_SD"
+        | "STREAMER_3D_TEXT_LABEL_SD"
+        | "STREAMER_ACTOR_SD" => return Some(200.0),
+        _ if t.starts_with("STREAMER_") => return Some(300.0),
+        _ => {}
     }
     t.parse::<f64>().ok()
 }

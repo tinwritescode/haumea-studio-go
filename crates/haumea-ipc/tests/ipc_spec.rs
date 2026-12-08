@@ -287,3 +287,37 @@ fn capture_asset_preview_and_screen_grid_raycast_work_end_to_end() {
 
     server.stop();
 }
+
+#[test]
+fn active_view_interior_persists_onto_newly_placed_elements() {
+    let dir = tempfile::tempdir().unwrap();
+    let sock = dir.path().join("interior.sock");
+    let state = Arc::new(Mutex::new(EngineState::default()));
+    let mut server = start_ipc_server(state.clone(), TransportConfig::Unix(sock.clone())).unwrap();
+
+    let send = |msg: &str| {
+        let mut s = UnixStream::connect(&sock).unwrap();
+        send_framed(&mut s, msg)
+    };
+
+    assert_eq!(
+        send("HAUMEA_IPC/1\nr1@agent\nview\nset\ninterior=5")["interior"].as_i64(),
+        Some(5)
+    );
+    assert_eq!(send("HAUMEA_IPC/1\nr2@agent\nsession_begin")["ok"], true);
+    assert_eq!(
+        send("HAUMEA_IPC/1\nr3@agent\nplace\n19353\n10\n20\n30\n0\n0")["ok"],
+        true
+    );
+    let elem = send("HAUMEA_IPC/1\nr4@agent\nplace_element\nactor\n105\n12\n22\n30\n90\n0");
+    assert_eq!(elem["ok"], true);
+    assert_eq!(elem["object"]["properties"]["interior"].as_i64(), Some(5));
+
+    let guard = state.lock().unwrap();
+    assert_eq!(guard.document.objects().len(), 2);
+    assert_eq!(guard.document.objects()[0].interior_id, 5);
+    assert_eq!(guard.document.objects()[1].interior_id, 5);
+    drop(guard);
+
+    server.stop();
+}

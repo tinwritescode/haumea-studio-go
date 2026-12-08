@@ -330,6 +330,12 @@ fn pawn_parses_golden_maps_and_preserves_gimbal_lock_rotations_losslessly() {
     assert!(out1.contains("SetDynamicObjectMaterial("));
     assert!(out1.contains("CreateDynamicCP("));
     assert!(out1.contains("CreateDynamicRaceCP("));
+    assert!(
+        out1.contains(
+            "CreateDynamic3DTextLabel(\"Welcome\", 0xFFFF00FF, 1602.000000, -1900.000000, 14.000000, 25.00, INVALID_PLAYER_ID, INVALID_VEHICLE_ID, 1, 0, -1, -1, 200.00);"
+        ),
+        "STREAMER_3D_TEXT_LABEL_SD must resolve to 200.00, not draw_distance:\n{out1}"
+    );
     let out2 = export_pawn(&parse_pawn("hv_streamer", &out1).document);
     assert_eq!(out1, out2);
 
@@ -1225,4 +1231,27 @@ fn parse_txd_texture_names_reads_headers_without_decoding_pixels() {
     );
     let names = parse_txd_texture_names(&txd).expect("header-only scan must succeed");
     assert_eq!(names, vec!["brick_wall".to_string()]);
+}
+
+#[test]
+fn dynamic_mapicon_only_file_detects_streamer_and_omitted_label_sd_defaults_to_200() {
+    let src = "CreateDynamicMapIcon(100.0, 200.0, 15.0, 52, 0xFF8800FF, 4, 2, -1, 175.00);\n";
+    let parsed = parse_pawn("icon_only", src);
+    assert_eq!(parsed.document.format(), PawnFormat::Streamer);
+    let exported = export_pawn(&parsed.document);
+    assert!(
+        exported.contains("CreateDynamicMapIcon(") && !exported.contains("SetPlayerMapIcon("),
+        "expected streamer mapicon export:\n{exported}"
+    );
+    let reparsed = parse_pawn("icon_only", &exported).document;
+    let icon = &reparsed.objects()[0];
+    assert_eq!((icon.world_id, icon.interior_id), (4, 2));
+    assert!((icon.stream_distance - 175.0).abs() < 0.05);
+
+    // Omitted streamdistance on CreateDynamic3DTextLabel must default to STREAMER_3D_TEXT_LABEL_SD (200.0), not draw_distance (15.0)
+    let lbl_src = "CreateDynamic3DTextLabel(\"Short\", 0xFFFF00FF, 1.0, 2.0, 3.0, 15.0);\n";
+    let lbl_doc = parse_pawn("lbl_only", lbl_src).document;
+    let lbl = &lbl_doc.objects()[0];
+    assert!((lbl.draw_distance - 15.0).abs() < 0.05);
+    assert!((lbl.stream_distance - 200.0).abs() < 0.05);
 }

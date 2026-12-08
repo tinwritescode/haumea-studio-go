@@ -1128,22 +1128,35 @@ pub fn handle_command(
             let z_in = parse_f64_arg(fields, 3, 0.0);
             let heading = parse_f64_arg(fields, 4, 0.0);
             let snap = parse_bool_flag(fields[5]);
+            let scope = default_placement_scope(state);
             let (z, _) = resolve_ground_z(
                 state,
                 ElementKind::Object,
                 model_id,
                 None,
-                default_placement_scope(state),
+                scope,
                 x,
                 y,
                 z_in,
                 snap,
             );
-            let placed = state.document.add_object(
-                model_id,
-                Vec3::new(x, y, z),
-                RotationDegrees::new(0.0, 0.0, heading),
-            );
+            let placed = if scope.interior_id >= 0 {
+                let mut props = BTreeMap::new();
+                props.insert("interior".into(), scope.interior_id.to_string());
+                state.document.add_element(
+                    ElementKind::Object,
+                    model_id,
+                    Vec3::new(x, y, z),
+                    RotationDegrees::new(0.0, 0.0, heading),
+                    props,
+                )
+            } else {
+                state.document.add_object(
+                    model_id,
+                    Vec3::new(x, y, z),
+                    RotationDegrees::new(0.0, 0.0, heading),
+                )
+            };
             state.bump_scene();
             ok_envelope(
                 state,
@@ -1187,7 +1200,7 @@ pub fn handle_command(
             let z_in = parse_f64_arg(fields, 4, 0.0);
             let heading = parse_f64_arg(fields, 5, 0.0);
             let snap = parse_bool_flag(fields[6]);
-            let props = parse_kv(fields.get(7..).unwrap_or(&[]));
+            let mut props = parse_kv(fields.get(7..).unwrap_or(&[]));
             let default_scope = default_placement_scope(state);
             let scope = SupportScope::new(
                 props
@@ -1199,6 +1212,11 @@ pub fn handle_command(
                     .and_then(|s| s.parse::<i32>().ok())
                     .unwrap_or(default_scope.interior_id),
             );
+            if scope.interior_id >= 0 {
+                props
+                    .entry("interior".into())
+                    .or_insert_with(|| scope.interior_id.to_string());
+            }
             let (z, _) = resolve_ground_z(state, kind, model_id, None, scope, x, y, z_in, snap);
             let placed = state.document.add_element(
                 kind,
@@ -1236,22 +1254,35 @@ pub fn handle_command(
                 let z_in = cols[3].parse::<f64>().unwrap_or(0.0);
                 let heading = cols[4].parse::<f64>().unwrap_or(0.0);
                 let snap = parse_bool_flag(cols[5]);
+                let scope = default_placement_scope(state);
                 let (z, _) = resolve_ground_z(
-                state,
-                ElementKind::Object,
-                model_id,
-                None,
-                default_placement_scope(state),
-                x,
-                y,
-                z_in,
-                snap,
-            );
-                let placed = state.document.add_object(
+                    state,
+                    ElementKind::Object,
                     model_id,
-                    Vec3::new(x, y, z),
-                    RotationDegrees::new(0.0, 0.0, heading),
+                    None,
+                    scope,
+                    x,
+                    y,
+                    z_in,
+                    snap,
                 );
+                let placed = if scope.interior_id >= 0 {
+                    let mut props = BTreeMap::new();
+                    props.insert("interior".into(), scope.interior_id.to_string());
+                    state.document.add_element(
+                        ElementKind::Object,
+                        model_id,
+                        Vec3::new(x, y, z),
+                        RotationDegrees::new(0.0, 0.0, heading),
+                        props,
+                    )
+                } else {
+                    state.document.add_object(
+                        model_id,
+                        Vec3::new(x, y, z),
+                        RotationDegrees::new(0.0, 0.0, heading),
+                    )
+                };
                 placements.push(json!({
                     "instance_id": placed.id,
                     "model_id": placed.model_id,

@@ -730,7 +730,7 @@ fn add_element(
     state: State<'_, AppState>,
 ) -> Result<SceneWithRevision, String> {
     mutate_engine(&state.engine, |guard| {
-        let props = extra.unwrap_or_default();
+        let mut props = extra.unwrap_or_default();
         let default_interior = if guard.view.interior > 0 {
             guard.view.interior
         } else {
@@ -746,6 +746,11 @@ fn add_element(
                 .and_then(|s| s.parse::<i32>().ok())
                 .unwrap_or(default_interior),
         );
+        if scope.interior_id >= 0 {
+            props
+                .entry("interior".into())
+                .or_insert_with(|| scope.interior_id.to_string());
+        }
         if snap.unwrap_or(false)
             && let Some(ref game) = guard.game
             && let Some(snapped_z) = snap_z_for_element(

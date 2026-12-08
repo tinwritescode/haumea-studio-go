@@ -464,24 +464,24 @@ impl MapDocument {
         model_id: i32,
         position: Vec3,
         rotation: RotationDegrees,
-        extra: BTreeMap<String, String>,
+        mut extra: BTreeMap<String, String>,
     ) -> PlacedObject {
         let label = extra.get("name").cloned();
-        let group = extra.get("group").cloned();
+        let group = extra.remove("group");
         let world_id = extra
-            .get("world")
+            .remove("world")
             .and_then(|v| v.parse::<i32>().ok())
             .unwrap_or(-1);
         let interior_id = extra
-            .get("interior")
+            .remove("interior")
             .and_then(|v| v.parse::<i32>().ok())
             .unwrap_or(-1);
         let draw_distance = extra
-            .get("draw_distance")
+            .remove("draw_distance")
             .and_then(|v| v.parse::<f32>().ok())
             .unwrap_or(300.0);
         let stream_distance = extra
-            .get("stream_distance")
+            .remove("stream_distance")
             .and_then(|v| v.parse::<f32>().ok())
             .unwrap_or(300.0);
 

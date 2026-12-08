@@ -65,17 +65,30 @@ export function InspectorPanel({
     selectedObj?.kind === "object"
       ? selectedObj.materials.find((m) => m.slot === matSlot && m.kind === "text")
       : undefined;
+  const slotText = activeTextSlot?.kind === "text" ? activeTextSlot.text : undefined;
+  const slotFont = activeTextSlot?.kind === "text" ? activeTextSlot.font_face : undefined;
+  const slotFontSize = activeTextSlot?.kind === "text" ? activeTextSlot.font_size : undefined;
+  const slotFontColor =
+    activeTextSlot?.kind === "text" ? activeTextSlot.font_color_argb : undefined;
+  const slotBackColor =
+    activeTextSlot?.kind === "text" ? activeTextSlot.back_color_argb : undefined;
 
   useEffect(() => {
-    if (!activeTextSlot || activeTextSlot.kind !== "text") {
+    if (
+      slotText === undefined ||
+      slotFont === undefined ||
+      slotFontSize === undefined ||
+      slotFontColor === undefined ||
+      slotBackColor === undefined
+    ) {
       return;
     }
-    setMatText(activeTextSlot.text);
-    setMatFont(activeTextSlot.font_face);
-    setMatFontSize(activeTextSlot.font_size);
-    setMatFontColor(argbToHexColor(activeTextSlot.font_color_argb) ?? "#ffffff");
-    setMatBgColor(argbToHexColor(activeTextSlot.back_color_argb) ?? "#102030");
-  }, [selectedObjId, matSlot, activeTextSlot]);
+    setMatText(slotText);
+    setMatFont(slotFont);
+    setMatFontSize(slotFontSize);
+    setMatFontColor(argbToHexColor(slotFontColor) ?? "#ffffff");
+    setMatBgColor(argbToHexColor(slotBackColor) ?? "#102030");
+  }, [selectedObjId, matSlot, slotText, slotFont, slotFontSize, slotFontColor, slotBackColor]);
 
   useEffect(() => {
     if (!tauri || !gameMounted || !isObjectSelected || matTab !== "texture") {
