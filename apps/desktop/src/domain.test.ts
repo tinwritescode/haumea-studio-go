@@ -1,9 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
   CameraStateSchema,
+  DEMO_GROVE_MISSION,
+  PlaySessionSchema,
+  SceneArchitectureSchema,
   SceneSnapshotSchema,
   argbToCssRgba,
   argbToHexColor,
+  buildMcpClientConfigJson,
   cssHexToSampRgba,
   decodeHm3dMesh,
   decodeHm3mMesh,
@@ -164,5 +168,62 @@ describe("Boundary validation & helpers", () => {
     expect(
       cssHexToSampRgba({ hex: "#ff0000", defaultAlphaHex: "80", existing: "0x00FF0066" }),
     ).toBe("0xFF000066");
+  });
+
+  it("validates PlaySession, SceneArchitecture, demo mission, and MCP config", () => {
+    const cfg = JSON.parse(buildMcpClientConfigJson("/tmp/haumea.sock")) as {
+      mcpServers: { "haumea-studio": { command: string; args: string[] } };
+    };
+    expect(cfg.mcpServers["haumea-studio"].command).toBe("haumea-mcp");
+    expect(cfg.mcpServers["haumea-studio"].args).toEqual(["--socket", "/tmp/haumea.sock"]);
+    expect(DEMO_GROVE_MISSION.stages.length).toBeGreaterThanOrEqual(4);
+
+    const ps = PlaySessionSchema.parse({
+      active: true,
+      mission_id: "grove_express",
+      player_pos: { x: 2491, y: -1669, z: 13.34 },
+      player_heading: 90,
+      player_skin: 105,
+      in_vehicle_id: null,
+      in_vehicle_model: null,
+      health: 100,
+      money: 5000,
+      score: 10,
+      elapsed_sec: 4.2,
+      current_stage_id: "deliver_cp",
+      reached_stages: ["talk_sweet", "deliver_cp"],
+      completed: false,
+      failed_reason: null,
+      active_checkpoint: { position: { x: 2518, y: -1670, z: 13.5 }, radius: 4.5, race: false },
+      active_dialog: null,
+      objective: "Drive to dropoff",
+      game_text: null,
+      chat_log: [{ time_sec: 1.0, color: "0x33CCFFAA", text: "Started" }],
+      collision_blocks: 0,
+    });
+    expect(ps.active).toBe(true);
+
+    const arch = SceneArchitectureSchema.parse({
+      summary: {
+        map_name: "grove_express",
+        format: "streamer",
+        total_elements: 2,
+        total_removals: 0,
+        bounds_min: [2495, -1672, 13],
+        bounds_max: [2501, -1668, 14],
+        budgets: [{ kind: "vehicle", count: 1, limit: 2000 }],
+        grounding: { grounded: 2, floating: 0, buried: 0, no_ground: 0, exempt: 0 },
+        mission_id: "grove_express",
+        mission_title: "Grove Street Express",
+        stage_count: 4,
+        shot_count: 1,
+      },
+      zones: [],
+      flow_nodes: [],
+      flow_edges: [],
+      issues: [],
+      mermaid: "flowchart TD\n",
+    });
+    expect(arch.summary.stage_count).toBe(4);
   });
 });

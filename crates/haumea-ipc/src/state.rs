@@ -1,5 +1,7 @@
 use haumea_core::game::GameMount;
 use haumea_core::math::Vec3;
+use haumea_core::mission::MissionSpec;
+use haumea_core::playtest::{PlaySession, PlaytestReport};
 use haumea_core::scene::{MapDocument, PawnFormat, PlacedObject};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -94,8 +96,12 @@ pub struct EngineState {
     pub game: Option<Arc<GameMount>>,
     pub workspace_dir: Option<String>,
     pub document: MapDocument,
+    pub mission: Option<MissionSpec>,
+    pub play_session: Option<PlaySession>,
+    pub last_playtest: Option<PlaytestReport>,
     pub scene_revision: u32,
     pub camera_revision: u32,
+    pub mission_revision: u32,
     pub camera: CameraState,
     pub camera_back_stack: Vec<CameraState>,
     pub selection: Vec<u64>,
@@ -121,8 +127,12 @@ impl Default for EngineState {
             game: None,
             workspace_dir: None,
             document: MapDocument::new("untitled", PawnFormat::Streamer),
+            mission: None,
+            play_session: None,
+            last_playtest: None,
             scene_revision: 0,
             camera_revision: 0,
+            mission_revision: 0,
             camera: CameraState::default(),
             camera_back_stack: Vec::new(),
             selection: Vec::new(),
@@ -152,6 +162,11 @@ impl EngineState {
 
     pub fn bump_camera(&mut self) {
         self.camera_revision = self.camera_revision.wrapping_add(1);
+        self.pending_notify = true;
+    }
+
+    pub fn bump_mission(&mut self) {
+        self.mission_revision = self.mission_revision.wrapping_add(1);
         self.pending_notify = true;
     }
 

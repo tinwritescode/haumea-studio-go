@@ -182,7 +182,7 @@ pub fn snap_z_for_element(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn find_support_surface_z(
+pub fn find_support_surface_z(
     x: f64,
     y: f64,
     bottom_z: f64,

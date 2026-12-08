@@ -137,8 +137,8 @@ pub fn start_ipc_server(
                                 let st = Arc::clone(&state);
                                 spawn_bounded_worker(&active_workers, move || {
                                     let _ = stream.set_nonblocking(false);
-                                    let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
-                                    let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
+                                    let _ = stream.set_read_timeout(Some(Duration::from_secs(120)));
+                                    let _ = stream.set_write_timeout(Some(Duration::from_secs(120)));
                                     let _ = serve_stream(&mut stream, &st, None);
                                 });
                             }

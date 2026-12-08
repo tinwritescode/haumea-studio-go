@@ -673,3 +673,306 @@ export function parseSampColorLines(raw: string, defaultHex = "#ffffff"): SampTe
   }
   return out;
 }
+
+// ============================================================================
+// Mission / Filterscript / Playtest / Scene Architecture / Video Domain
+// ============================================================================
+
+export const MissionDiagnosticSchema = z.object({
+  severity: z.enum(["error", "warning"]),
+  code: z.string(),
+  message: z.string(),
+  stage_id: z.string().nullable().optional(),
+  entity_key: z.string().nullable().optional(),
+});
+export type MissionDiagnostic = z.infer<typeof MissionDiagnosticSchema>;
+
+export const ActiveCheckpointSchema = z.object({
+  position: Vec3Schema,
+  radius: z.number(),
+  race: z.boolean(),
+});
+
+export const ActiveDialogSchema = z.object({
+  dialog_id: z.number(),
+  style: z.enum(["msgbox", "input", "list", "password"]),
+  title: z.string(),
+  body: z.string(),
+  button1: z.string(),
+  button2: z.string(),
+});
+
+export const ChatEntrySchema = z.object({
+  time_sec: z.number(),
+  color: z.string(),
+  text: z.string(),
+});
+
+export const PlaySessionSchema = z.object({
+  active: z.boolean(),
+  mission_id: z.string().nullable(),
+  player_pos: Vec3Schema,
+  player_heading: z.number(),
+  player_skin: z.number(),
+  in_vehicle_id: z.number().nullable(),
+  in_vehicle_model: z.number().nullable(),
+  health: z.number(),
+  money: z.number(),
+  score: z.number(),
+  elapsed_sec: z.number(),
+  current_stage_id: z.string().nullable(),
+  reached_stages: z.array(z.string()),
+  completed: z.boolean(),
+  failed_reason: z.string().nullable(),
+  active_checkpoint: ActiveCheckpointSchema.nullable(),
+  active_dialog: ActiveDialogSchema.nullable(),
+  objective: z.string(),
+  game_text: z.string().nullable(),
+  chat_log: z.array(ChatEntrySchema),
+  collision_blocks: z.number(),
+});
+export type PlaySession = z.infer<typeof PlaySessionSchema>;
+
+export const MissionStateResponseSchema = z.object({
+  mission_revision: z.number(),
+  mission: z.record(z.unknown()).nullable(),
+  filterscript_pwn: z.string().nullable(),
+  diagnostics: z.array(MissionDiagnosticSchema),
+  play_session: PlaySessionSchema.nullable(),
+  last_playtest: z.record(z.unknown()).nullable(),
+  mcp_socket_path: z.string(),
+});
+export type MissionStateResponse = z.infer<typeof MissionStateResponseSchema>;
+
+export const ArchitectureZoneSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  role: z.string(),
+  description: z.string(),
+  center: z.tuple([z.number(), z.number(), z.number()]),
+  radius: z.number(),
+  element_ids: z.array(z.number()),
+  groups: z.array(
+    z.object({
+      name: z.string(),
+      element_ids: z.array(z.number()),
+      counts_by_kind: z.record(z.number()),
+    }),
+  ),
+  warning_count: z.number(),
+});
+
+export const FlowNodeSchema = z.object({
+  id: z.string(),
+  kind: z.string(),
+  label: z.string(),
+  subtitle: z.string(),
+  zone: z.string().nullable(),
+  position: z.tuple([z.number(), z.number(), z.number()]).nullable(),
+  layer: z.number(),
+  lane: z.number(),
+});
+
+export const FlowEdgeSchema = z.object({
+  from: z.string(),
+  to: z.string(),
+  label: z.string(),
+  kind: z.string(),
+});
+
+export const SceneArchitectureSchema = z.object({
+  summary: z.object({
+    map_name: z.string(),
+    format: PawnFormatSchema,
+    total_elements: z.number(),
+    total_removals: z.number(),
+    bounds_min: z.tuple([z.number(), z.number(), z.number()]).nullable(),
+    bounds_max: z.tuple([z.number(), z.number(), z.number()]).nullable(),
+    budgets: z.array(
+      z.object({
+        kind: z.string(),
+        count: z.number(),
+        limit: z.number().nullable(),
+      }),
+    ),
+    grounding: z.object({
+      grounded: z.number(),
+      floating: z.number(),
+      buried: z.number(),
+      no_ground: z.number(),
+      exempt: z.number(),
+    }),
+    mission_id: z.string().nullable(),
+    mission_title: z.string().nullable(),
+    stage_count: z.number(),
+    shot_count: z.number(),
+  }),
+  zones: z.array(ArchitectureZoneSchema),
+  flow_nodes: z.array(FlowNodeSchema),
+  flow_edges: z.array(FlowEdgeSchema),
+  issues: z.array(
+    z.object({
+      severity: z.enum(["error", "warning"]),
+      code: z.string(),
+      message: z.string(),
+    }),
+  ),
+  mermaid: z.string(),
+});
+export type SceneArchitecture = z.infer<typeof SceneArchitectureSchema>;
+
+export const RecordResultSchema = z.object({
+  output_path: z.string(),
+  encoder: z.string(),
+  frames_rendered: z.number(),
+  width: z.number(),
+  height: z.number(),
+  fps: z.number(),
+  duration_sec: z.number(),
+  storyboard_path: z.string().nullable(),
+  frames_dir: z.string().nullable(),
+  note: z.string().nullable(),
+});
+export type RecordResult = z.infer<typeof RecordResultSchema>;
+
+export type PlayInput =
+  | { action: "move_vector"; dx: number; dy: number; sprint?: boolean; dt?: number }
+  | { action: "move_to"; target: Vec3; speed?: number; max_sec?: number }
+  | { action: "teleport"; position: Vec3; heading?: number }
+  | { action: "command"; text: string }
+  | { action: "interact" }
+  | { action: "enter_vehicle"; entity_key?: string }
+  | { action: "exit_vehicle" }
+  | { action: "dialog_respond"; button: number; listitem: number; input_text: string }
+  | { action: "tick"; dt: number };
+
+export function buildMcpClientConfigJson(socketPath: string): string {
+  return JSON.stringify(
+    {
+      mcpServers: {
+        "haumea-studio": {
+          command: "haumea-mcp",
+          args: ["--socket", socketPath],
+        },
+      },
+    },
+    null,
+    2,
+  );
+}
+
+export const DEMO_GROVE_MISSION = {
+  id: "grove_express",
+  title: "Grove Street Express",
+  description: "Talk to Sweet, choose a delivery route, board the Infernus, and hit the dropoff.",
+  author: "Haumea Studio RS",
+  command: "/groveexpress",
+  format: "streamer",
+  target_runtime: "open_mp",
+  start_position: { x: 2491.5, y: -1669.0, z: 13.34 },
+  start_heading: 270.0,
+  player_skin: 105,
+  environment: { hour: 17, minute: 30, weather: 1 },
+  zones: [
+    {
+      id: "grove_hub",
+      name: "Grove Street Hub",
+      role: "briefing",
+      center: { x: 2496.0, y: -1670.0, z: 13.34 },
+      radius: 28.0,
+      group: "GroveHub",
+      description: "Briefing & Infernus garage",
+    },
+    {
+      id: "dropoff",
+      name: "East Grove Dropoff",
+      role: "objective",
+      center: { x: 2518.0, y: -1670.0, z: 13.5 },
+      radius: 18.0,
+      group: "Dropoff",
+      description: "Final delivery checkpoint",
+    },
+  ],
+  entities: [
+    {
+      key: "sweet_boss",
+      kind: "actor",
+      model_id: 106,
+      position: { x: 2495.5, y: -1668.5, z: 13.34 },
+      rotation: { x: 0, y: 0, z: 90 },
+      label: "Sweet",
+      group: "GroveHub",
+      zone: "grove_hub",
+      snap_to_ground: true,
+    },
+    {
+      key: "grove_infernus",
+      kind: "vehicle",
+      model_id: 411,
+      position: { x: 2501.0, y: -1672.0, z: 13.34 },
+      rotation: { x: 0, y: 0, z: 270 },
+      label: "Infernus",
+      group: "GroveHub",
+      zone: "grove_hub",
+      snap_to_ground: true,
+      extra: { plate: "GROVE-01" },
+    },
+  ],
+  stages: [
+    {
+      id: "talk_sweet",
+      title: "Talk to Sweet",
+      objective: "Walk to Sweet and press F/E",
+      zone: "grove_hub",
+      trigger: { kind: "interact_actor", entity_key: "sweet_boss", radius: 4.5, prompt: "Press F/E to talk to Sweet" },
+      on_enter: [{ kind: "play_actor_anim", entity_key: "sweet_boss", library: "PED", name: "IDLE_chat", looped: true }],
+      on_complete: [
+        {
+          kind: "show_dialog",
+          dialog_id: 901,
+          style: "list",
+          title: "Grove Express Briefing",
+          body: "Standard Delivery (+$5,000)\nVIP Rush Delivery (+$10,000)",
+          button1: "Accept",
+          button2: "Decline",
+        },
+      ],
+      next_stage: "accept_brief",
+    },
+    {
+      id: "accept_brief",
+      title: "Choose Contract",
+      objective: "Select a contract option in the dialog",
+      zone: "grove_hub",
+      trigger: { kind: "dialog_choice", dialog_id: 901, expected_button: 1 },
+      next_stage: "board_car",
+    },
+    {
+      id: "board_car",
+      title: "Board the Infernus",
+      objective: "Press F/E near the Infernus to enter",
+      zone: "grove_hub",
+      trigger: { kind: "enter_vehicle", entity_key: "grove_infernus", model_id: 411 },
+      next_stage: "deliver_cp",
+    },
+    {
+      id: "deliver_cp",
+      title: "Drive to Dropoff",
+      objective: "Drive through the East Grove checkpoint",
+      zone: "dropoff",
+      trigger: { kind: "enter_checkpoint", position: { x: 2518.0, y: -1670.0, z: 13.5 }, radius: 4.5, race: false },
+      on_complete: [{ kind: "give_reward", money: 5000, score: 10, message: "Delivery complete! +$5,000" }],
+    },
+  ],
+  shots: [
+    {
+      id: "grove_flyover",
+      name: "Grove Street Flyover",
+      fps: 12,
+      keyframes: [
+        { time_sec: 0, position: [2480, -1684, 19], target: [2496, -1670, 14], fov: 60, caption: "Grove Street Hub" },
+        { time_sec: 2.5, position: [2526, -1684, 21], target: [2505, -1670, 14], fov: 56, caption: "Ready to Play" },
+      ],
+    },
+  ],
+} as const;

@@ -46,6 +46,13 @@ Haumea Studio RS renders offscreen scene captures and studio asset turntables di
 - Compatible with unmodified Namaka MCP servers in both GUI mode and `--background` / `haumea-headless` worker mode.
 - Real perspective solid-geometry raycasting for `screen_grid`, `wgpu` offscreen `capture_pose` / `asset_preview`, hardened Unix domain socket (`0o600`), constant-time authenticated loopback TCP (`HAUMEA_AUTH/1`), bounded worker concurrency, and single-active-session exclusivity.
 
+### AI Mission & Filterscript MCP Platform (`haumea-mcp`, Play Mode, Scene Architecture & Film Studio)
+- **Native MCP JSON-RPC 2.0 Server (`haumea-mcp`)**: Connect **T3 Code**, **Claude Code**, **Codex**, or **Gemini CLI** directly via stdio (14 tools, 4 resources, 2 workflow prompts). Automatically attaches live to an open Desktop instance for real-time 3D viewport updates, or falls back cleanly to embedded mode when headless. See [docs/MCP_PLATFORM.md](docs/MCP_PLATFORM.md).
+- **Publish & Generate Playable Filterscripts**: Author multi-stage missions (`interact_actor`, `dialog_choice` with branching, `pickup`, `enter_vehicle`, `enter_checkpoint`, `command`, `timer`) synced with ground-snapped 3D entities and compiled into leak-free SA-MP / open.mp `.pwn` Filterscripts (`OnFilterScriptInit` / `OnFilterScriptExit` cleanup, dialogs, commands, rewards) plus static `.pwn` auditing and optional `pawncc` compilation.
+- **Play Mode & Autonomous AI Playtesting**: Play missions directly inside Haumea Studio RS with WASD/Shift movement, F/E interaction, vehicle entry, SA-MP dialogs, live chat/command bar, and GTA SA collision grounding — OR let AI run scripted `haumea_playtest_run` suites with assertions.
+- **Scene Architecture Visualizer**: Interactive `Arch` tab and `haumea_scene_architecture` MCP tool exposing Zone → Group → Entity hierarchy, clickable Mission Flow SVG DAG (with live stage highlighting in Play Mode), SA-MP resource budgets, grounding health, and Mermaid export.
+- **Machinima & Gameplay Film Studio**: Record live WebGL2 gameplay (`REC` → `.webm`) or render hardware-accelerated `wgpu` + `ffmpeg` `.mp4`/`.gif` videos (`orbit`, keyframed `shot`, or `replay` of any playtest run) with burned-in HUD captions and 2x2 storyboard contact sheets.
+
 ---
 
 ## Architecture

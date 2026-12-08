@@ -109,6 +109,18 @@ const SUPPORTED_COMMANDS: &[&str] = &[
     "view",
     "radar_layers",
     "export",
+    "mission_publish",
+    "mission_get",
+    "mission_clear",
+    "filterscript_export",
+    "filterscript_import",
+    "scene_architecture",
+    "play_start",
+    "play_stop",
+    "play_step",
+    "play_state",
+    "playtest_run",
+    "record_video",
 ];
 
 fn ok_envelope(state: &EngineState, req_id: &str, mut body: Map<String, Value>) -> Value {
@@ -2932,7 +2944,16 @@ pub fn handle_command(
             )
         }
 
-        _ => err_envelope(state, req_id, format!("unknown command: {command}")),
+        _ => {
+            if let Some(res) = crate::mission_ops::handle_mission_command(state, command, fields) {
+                match res {
+                    Ok(body) => ok_envelope(state, req_id, body),
+                    Err(msg) => err_envelope(state, req_id, msg),
+                }
+            } else {
+                err_envelope(state, req_id, format!("unknown command: {command}"))
+            }
+        }
     }
 }
 
