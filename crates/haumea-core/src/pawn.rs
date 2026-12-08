@@ -390,7 +390,7 @@ pub fn parse_pawn(map_name: &str, source: &str) -> PawnParseOutput {
                         args.get(8)
                             .and_then(|s| parse_f64(s))
                             .map(|v| v as f32)
-                            .unwrap_or(100.0)
+                            .unwrap_or(200.0)
                     } else {
                         100.0
                     };
@@ -1168,7 +1168,7 @@ fn write_element_call(
                     let sd = if obj.stream_distance > 0.0 {
                         obj.stream_distance
                     } else {
-                        100.0
+                        200.0
                     };
                     let _ = writeln!(
                         out,

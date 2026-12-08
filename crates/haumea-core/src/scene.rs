@@ -466,7 +466,7 @@ impl MapDocument {
         rotation: RotationDegrees,
         mut extra: BTreeMap<String, String>,
     ) -> PlacedObject {
-        let label = extra.get("name").cloned();
+        let label = extra.remove("name").filter(|v| !v.is_empty());
         let group = extra.remove("group");
         let world_id = extra
             .remove("world")

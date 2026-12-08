@@ -1254,4 +1254,16 @@ fn dynamic_mapicon_only_file_detects_streamer_and_omitted_label_sd_defaults_to_2
     let lbl = &lbl_doc.objects()[0];
     assert!((lbl.draw_distance - 15.0).abs() < 0.05);
     assert!((lbl.stream_distance - 200.0).abs() < 0.05);
+
+    // Omitted streamdistance on CreateDynamicPickup must default to STREAMER_PICKUP_SD (200.0) and roundtrip cleanly
+    let pickup_src = "CreateDynamicPickup(1240, 2, 10.0, 20.0, 15.0);\n";
+    let pickup_doc = parse_pawn("pickup_only", pickup_src).document;
+    assert_eq!(pickup_doc.format(), PawnFormat::Streamer);
+    let pickup = &pickup_doc.objects()[0];
+    assert!((pickup.stream_distance - 200.0).abs() < 0.05);
+    let pickup_out = export_pawn(&pickup_doc);
+    assert!(
+        pickup_out.contains("CreateDynamicPickup(1240, 2, 10.000000, 20.000000, 15.000000, -1, -1, -1, 200.00);"),
+        "omitted CreateDynamicPickup streamdistance must roundtrip as 200.00:\n{pickup_out}"
+    );
 }
