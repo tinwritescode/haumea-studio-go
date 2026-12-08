@@ -318,6 +318,268 @@ h3 {
   gap: 4px;
 }
 
+/* Scene Architecture Panel */
+.arch-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  overflow-y: auto;
+  min-height: 0;
+}
+
+.arch-header,
+.arch-section-title,
+.arch-zone-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.arch-budgets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.arch-pill {
+  font-size: 11px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: #172033;
+  border: 1px solid var(--border);
+}
+
+.arch-pill-warn {
+  background: #422006;
+  border-color: #f59e0b;
+  color: #fde68a;
+}
+
+.arch-issues {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.arch-issue {
+  font-size: 11px;
+  padding: 4px 6px;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+}
+
+.arch-issue.err {
+  background: #3b1116;
+  border-color: #ef4444;
+  color: #fecaca;
+}
+
+.arch-issue.warn {
+  background: #3a2608;
+  border-color: #f59e0b;
+  color: #fde68a;
+}
+
+.arch-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.arch-svg {
+  background: #0b101b;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+
+.arch-zone-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.arch-zone-card {
+  padding: 6px;
+  border-radius: 6px;
+  background: #111827;
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.arch-zone-link {
+  background: transparent;
+  border: none;
+  padding: 0;
+  color: #7dd3fc;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+
+.arch-group-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  padding-left: 6px;
+}
+
+.tiny-chip {
+  font-size: 10px;
+  padding: 1px 5px;
+}
+
+/* Play Mode HUD Overlay */
+.play-overlay {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 10px;
+  z-index: 6;
+}
+
+.play-hud-top {
+  pointer-events: auto;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: rgba(10, 15, 25, 0.86);
+  border: 1px solid #38bdf8;
+}
+
+.play-objective,
+.play-stats {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.play-badge {
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: #0284c7;
+  color: #fff;
+  font-weight: 700;
+  font-size: 10px;
+}
+
+.play-pass {
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: #15803d;
+  color: #dcfce7;
+  font-weight: 700;
+  font-size: 10px;
+}
+
+.play-gametext {
+  align-self: center;
+  padding: 8px 18px;
+  border-radius: 6px;
+  background: rgba(8, 12, 20, 0.82);
+  color: #fde047;
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: 0.4px;
+}
+
+.play-dialog {
+  pointer-events: auto;
+  align-self: center;
+  width: min(440px, 88%);
+  background: rgba(15, 23, 42, 0.96);
+  border: 1px solid #38bdf8;
+  border-radius: 8px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.play-dialog-title {
+  font-weight: 700;
+  color: #f8fafc;
+}
+
+.play-dialog-body {
+  margin: 0;
+  white-space: pre-wrap;
+  font-size: 12px;
+  color: #cbd5e1;
+}
+
+.play-dialog-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.play-dialog-list button {
+  text-align: left;
+}
+
+.play-chat-box {
+  pointer-events: auto;
+  width: min(560px, 92%);
+  background: rgba(10, 15, 25, 0.84);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.play-chat-log {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12px;
+  color: #e2e8f0;
+}
+
+.play-cmd-row {
+  display: flex;
+  gap: 6px;
+}
+
+.play-cmd-row input {
+  flex: 1;
+}
+
+.studio-modal {
+  width: min(820px, 94vw);
+}
+
+.studio-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.studio-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.rec-active {
+  background: #991b1b !important;
+  border-color: #ef4444 !important;
+  color: #fff !important;
+}
+
 .chip {
   font-size: 11px;
   padding: 2px 6px;

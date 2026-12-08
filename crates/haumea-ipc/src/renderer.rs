@@ -780,6 +780,7 @@ pub fn is_gpu_renderer_active() -> bool {
 
 /// Immutable snapshot of scene render inputs so callers (like Tauri commands) can drop
 /// `Mutex<EngineState>` before invoking GPU or software rendering.
+#[derive(Clone)]
 pub struct RenderSnapshot {
     pub game: Option<Arc<GameMount>>,
     pub objects: Vec<PlacedObject>,

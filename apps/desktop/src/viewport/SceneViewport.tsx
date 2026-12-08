@@ -16,6 +16,7 @@ import {
   type GizmoMode,
   type MaterialOverride,
   type PlacedObject,
+  type PlaySession,
   type RemovedBuilding,
   type RotationDegrees,
   type Vec3,
@@ -52,11 +53,13 @@ interface SceneViewportProps {
   pickWorldMode: boolean;
   externalCamera: CameraState | null;
   animPlayback: AnimPlaybackState | null;
+  playSession?: PlaySession | null;
   onSelect: (id: number | null) => void;
   onPickWorldInstance: (inst: WorldInstance | null) => void;
   onCommitTransform: (id: number, position: Vec3, rotation: RotationDegrees) => void;
   onCameraChange: (pos: [number, number, number], target: [number, number, number]) => void;
   onAnimTimeTick?: (timeSec: number) => void;
+  onCanvasReady?: (canvas: HTMLCanvasElement | null) => void;
 }
 
 interface CachedMultiAsset {
@@ -335,11 +338,13 @@ export function SceneViewport({
   pickWorldMode,
   externalCamera,
   animPlayback,
+  playSession = null,
   onSelect,
   onPickWorldInstance,
   onCommitTransform,
   onCameraChange,
   onAnimTimeTick,
+  onCanvasReady,
 }: SceneViewportProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const nodeMapRef = useRef<Map<number, THREE.Object3D>>(new Map());
@@ -382,6 +387,11 @@ export function SceneViewport({
   onCameraChangeRef.current = onCameraChange;
   const onAnimTimeTickRef = useRef(onAnimTimeTick);
   onAnimTimeTickRef.current = onAnimTimeTick;
+  const onCanvasReadyRef = useRef(onCanvasReady);
+  onCanvasReadyRef.current = onCanvasReady;
+  const playActiveRef = useRef(false);
+  playActiveRef.current = playSession?.active ?? false;
+  const playGroupRef = useRef<THREE.Group | null>(null);
   const selectedIdRef = useRef(selectedId);
   selectedIdRef.current = selectedId;
   const pickWorldModeRef = useRef(pickWorldMode);
@@ -709,6 +719,7 @@ export function SceneViewport({
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.08;
     container.appendChild(renderer.domElement);
+    onCanvasReadyRef.current?.(renderer.domElement);
 
     const orbit = new OrbitControls(camera, renderer.domElement);
     orbit.enableDamping = true;
@@ -757,6 +768,10 @@ export function SceneViewport({
     const lightsGroup = new THREE.Group();
     scene.add(lightsGroup);
     lightsGroupRef.current = lightsGroup;
+
+    const playGroup = new THREE.Group();
+    scene.add(playGroup);
+    playGroupRef.current = playGroup;
 
     const axes = new THREE.AxesHelper(6);
     scene.add(axes);
@@ -837,6 +852,7 @@ export function SceneViewport({
     const keys = new Set<string>();
     const onKeyDown = (e: KeyboardEvent) => {
       if (
+        playActiveRef.current ||
         e.target instanceof HTMLInputElement ||
         e.target instanceof HTMLTextAreaElement ||
         e.target instanceof HTMLSelectElement
@@ -929,6 +945,8 @@ export function SceneViewport({
       }
       texCacheRef.current.clear();
       inFlightTexRef.current.clear();
+      onCanvasReadyRef.current?.(null);
+      clearWorldGroup(playGroup);
       renderer.dispose();
       renderer.domElement.remove();
     };
@@ -1460,6 +1478,59 @@ export function SceneViewport({
     animPlayback?.playing ? 0 : animPlayback?.timeSec,
     objects,
   ]);
+
+  // Render live Play Mode player avatar and active mission checkpoint beacon
+  useEffect(() => {
+    const playGroup = playGroupRef.current;
+    if (!playGroup) return;
+    clearWorldGroup(playGroup);
+    if (!playSession?.active) return;
+
+    if (playSession.in_vehicle_id === null) {
+      const avatarGeo = new THREE.CapsuleGeometry(0.38, 1.0, 6, 12);
+      avatarGeo.rotateX(Math.PI / 2);
+      const avatarMat = new THREE.MeshStandardMaterial({
+        color: 0x38bdf8,
+        emissive: 0x0ea5e9,
+        emissiveIntensity: 0.45,
+      });
+      const avatar = new THREE.Mesh(avatarGeo, avatarMat);
+      avatar.userData.ownedGeometry = avatarGeo;
+      avatar.position.set(
+        playSession.player_pos.x,
+        playSession.player_pos.y,
+        playSession.player_pos.z,
+      );
+      avatar.rotation.z = (playSession.player_heading * Math.PI) / 180;
+      playGroup.add(avatar);
+    }
+
+    if (playSession.active_checkpoint) {
+      const cp = playSession.active_checkpoint;
+      const cpGeo = new THREE.CylinderGeometry(
+        Math.max(1.2, cp.radius),
+        Math.max(1.2, cp.radius),
+        3.2,
+        24,
+        1,
+        true,
+      );
+      cpGeo.rotateX(Math.PI / 2);
+      const cpMat = new THREE.MeshStandardMaterial({
+        color: 0xef4444,
+        emissive: 0xdc2626,
+        emissiveIntensity: 0.7,
+        transparent: true,
+        opacity: 0.42,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      });
+      const cpMesh = new THREE.Mesh(cpGeo, cpMat);
+      cpMesh.userData.ownedGeometry = cpGeo;
+      cpMesh.position.set(cp.position.x, cp.position.y, cp.position.z + 1.5);
+      playGroup.add(cpMesh);
+    }
+  }, [playSession]);
 
   return (
     <div className="viewport-shell">

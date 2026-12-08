@@ -22,11 +22,20 @@ import {
   type MapCheckReport,
   MapCheckReportSchema,
   type MaterialOverride,
+  type MissionStateResponse,
+  MissionStateResponseSchema,
   type ModelCategory,
   type ModelDef,
   ModelDefSchema,
   type PawnFormat,
+  type PlayInput,
+  type PlaySession,
+  PlaySessionSchema,
+  type RecordResult,
+  RecordResultSchema,
   type RotationDegrees,
+  type SceneArchitecture,
+  SceneArchitectureSchema,
   type SceneSnapshot,
   SceneSnapshotSchema,
   type TextureCatalogEntry,
@@ -371,4 +380,88 @@ export async function captureWgpuPreview(
 ): Promise<DecodedHmtxTexture | null> {
   const buf = toArrayBuffer(await invoke("capture_wgpu_preview", { width, height }));
   return buf ? decodeHmtxTexture(buf) : null;
+}
+
+export async function getMissionState(): Promise<MissionStateResponse> {
+  return invokeParsed("get_mission_state", {}, MissionStateResponseSchema);
+}
+
+export async function publishMission(params: {
+  mission: Record<string, unknown>;
+  syncEntities?: boolean;
+  replaceEntities?: boolean;
+}): Promise<MissionStateResponse> {
+  return invokeParsed(
+    "publish_mission",
+    {
+      mission: params.mission,
+      syncEntities: params.syncEntities ?? true,
+      replaceEntities: params.replaceEntities ?? true,
+    },
+    MissionStateResponseSchema,
+  );
+}
+
+export async function getSceneArchitecture(): Promise<SceneArchitecture> {
+  return invokeParsed("get_scene_architecture", {}, SceneArchitectureSchema);
+}
+
+export async function exportFilterscriptCode(): Promise<string> {
+  return invokeParsed("export_filterscript_code", {}, z.string());
+}
+
+export async function pickAndSaveFilterscriptFile(defaultName = "mission.pwn"): Promise<string | null> {
+  const target = await save({
+    defaultPath: defaultName,
+    filters: [{ name: "SA-MP Filterscript", extensions: ["pwn"] }],
+  });
+  if (typeof target !== "string") return null;
+  return invokeParsed("save_filterscript_file", { path: target }, z.string());
+}
+
+export async function playStart(autoStartCommand = true): Promise<PlaySession> {
+  return invokeParsed("play_start", { autoStartCommand }, PlaySessionSchema);
+}
+
+export async function playStop(): Promise<void> {
+  await invoke("play_stop", {});
+}
+
+export async function playStep(input: PlayInput): Promise<PlaySession> {
+  return invokeParsed("play_step", { input }, PlaySessionSchema);
+}
+
+export async function pickAndRecordSceneVideo(params: {
+  mode: "orbit" | "shot" | "replay";
+  shotId?: string;
+  width?: number;
+  height?: number;
+  fps?: number;
+  burnHud?: boolean;
+}): Promise<RecordResult | null> {
+  const target = await save({
+    defaultPath: `haumea_${params.mode}.mp4`,
+    filters: [
+      { name: "MP4 Video", extensions: ["mp4"] },
+      { name: "Animated GIF", extensions: ["gif"] },
+    ],
+  });
+  if (typeof target !== "string") return null;
+  const storyboardPath = /\.(mp4|gif)$/i.test(target)
+    ? target.replace(/\.(mp4|gif)$/i, "_storyboard.png")
+    : `${target}_storyboard.png`;
+  return invokeParsed(
+    "record_scene_video",
+    {
+      mode: params.mode,
+      outputPath: target,
+      shotId: params.shotId ?? null,
+      width: params.width ?? 640,
+      height: params.height ?? 360,
+      fps: params.fps ?? 12,
+      burnHud: params.burnHud ?? true,
+      storyboardPath,
+    },
+    RecordResultSchema,
+  );
 }

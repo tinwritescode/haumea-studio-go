@@ -1,3 +1,5 @@
+use haumea_core::architecture::{SceneArchitecture, analyze_scene_architecture};
+use haumea_core::filterscript::generate_filterscript;
 use haumea_core::game::{
     GameMount, GameSummary, TextureCatalogEntry, is_world_instance_removed, read_text_lossy,
 };
@@ -6,7 +8,12 @@ use haumea_core::ifp::AnimSummary;
 use haumea_core::ipl::{InteriorEntry, IplInstance};
 use haumea_core::mapcheck::{MapCheckReport, SupportScope, run_map_check, snap_z_for_element};
 use haumea_core::math::{RotationDegrees, Vec3};
+use haumea_core::mission::{
+    MissionDiagnostic, MissionSpec, sanitize_mission_id, sync_mission_entities_to_document,
+    validate_mission,
+};
 use haumea_core::pawn::{PawnImportReport, export_pawn, parse_map_file, parse_pawn};
+use haumea_core::playtest::{PlayInput, PlaySession, PlaytestReport};
 use haumea_core::rw::{
     encode_mesh_binary, encode_multimaterial_mesh_binary,
     encode_multimaterial_mesh_binary_from_geoms,
@@ -15,6 +22,7 @@ use haumea_core::scene::{
     ElementKind, MapDocument, MaterialOverride, PawnFormat, SceneSnapshot,
 };
 use haumea_ipc::protocol::default_unix_socket_path;
+use haumea_ipc::recorder::{RecordMode, RecordRequest, RecordResult, record_video};
 use haumea_ipc::renderer::{RenderSnapshot, render_snapshot_rgba};
 use haumea_ipc::{
     CameraState, EngineState, EnvironmentState, IpcServerHandle, TransportConfig, ViewSettings,
@@ -949,6 +957,271 @@ fn redo_scene(state: State<'_, AppState>) -> Result<SceneWithRevision, String> {
     })
 }
 
+#[derive(Debug, Serialize)]
+struct MissionStateResponse {
+    mission_revision: u32,
+    mission: Option<MissionSpec>,
+    filterscript_pwn: Option<String>,
+    diagnostics: Vec<MissionDiagnostic>,
+    play_session: Option<PlaySession>,
+    last_playtest: Option<PlaytestReport>,
+    mcp_socket_path: String,
+}
+
+fn build_mission_state(guard: &EngineState) -> MissionStateResponse {
+    let (pwn, diagnostics) = match guard.mission {
+        Some(ref spec) => (
+            Some(generate_filterscript(spec, &guard.document)),
+            validate_mission(spec, Some(&guard.document)),
+        ),
+        None => (None, Vec::new()),
+    };
+    MissionStateResponse {
+        mission_revision: guard.mission_revision,
+        mission: guard.mission.clone(),
+        filterscript_pwn: pwn,
+        diagnostics,
+        play_session: guard.play_session.clone(),
+        last_playtest: guard.last_playtest.clone(),
+        mcp_socket_path: default_unix_socket_path().display().to_string(),
+    }
+}
+
+#[tauri::command]
+fn get_mission_state(state: State<'_, AppState>) -> Result<MissionStateResponse, String> {
+    let guard = state.engine.lock().map_err(|e| e.to_string())?;
+    Ok(build_mission_state(&guard))
+}
+
+#[tauri::command]
+fn publish_mission(
+    mut mission: MissionSpec,
+    sync_entities: Option<bool>,
+    replace_entities: Option<bool>,
+    state: State<'_, AppState>,
+) -> Result<MissionStateResponse, String> {
+    mission.id = sanitize_mission_id(&mission.id);
+    mutate_engine(&state.engine, |guard| {
+        // Exit active Play Mode and restore pre-play document BEFORE syncing the new mission.
+        guard.restore_play_snapshot();
+        if sync_entities.unwrap_or(true) {
+            let _ = sync_mission_entities_to_document(
+                &mission,
+                &mut guard.document,
+                guard.game.as_deref(),
+                replace_entities.unwrap_or(true),
+            );
+        }
+        if let Some(ref env) = mission.environment {
+            guard.environment.hour = env.hour;
+            guard.environment.minute = env.minute;
+            guard.environment.weather_a = env.weather;
+        }
+        guard.camera.target = [
+            mission.start_position.x,
+            mission.start_position.y,
+            mission.start_position.z + 1.0,
+        ];
+        guard.camera.position = [
+            mission.start_position.x - 16.0,
+            mission.start_position.y - 16.0,
+            mission.start_position.z + 9.0,
+        ];
+        guard.mission = Some(mission);
+        guard.bump_mission();
+        guard.bump_scene();
+        guard.bump_camera();
+        Ok(build_mission_state(guard))
+    })
+}
+
+#[tauri::command]
+fn get_scene_architecture(state: State<'_, AppState>) -> Result<SceneArchitecture, String> {
+    let guard = state.engine.lock().map_err(|e| e.to_string())?;
+    Ok(analyze_scene_architecture(
+        &guard.document,
+        guard.mission.as_ref(),
+        guard.game.as_deref(),
+    ))
+}
+
+#[tauri::command]
+fn export_filterscript_code(state: State<'_, AppState>) -> Result<String, String> {
+    let guard = state.engine.lock().map_err(|e| e.to_string())?;
+    if let Some(ref spec) = guard.mission {
+        Ok(generate_filterscript(spec, &guard.document))
+    } else {
+        Ok(export_pawn(&guard.document))
+    }
+}
+
+#[tauri::command]
+fn save_filterscript_file(path: String, state: State<'_, AppState>) -> Result<String, String> {
+    let code = export_filterscript_code(state)?;
+    let p = Path::new(&path);
+    if let Some(parent) = p.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    fs::write(p, &code).map_err(|e| e.to_string())?;
+    Ok(path)
+}
+
+#[tauri::command]
+fn play_start(
+    auto_start_command: Option<bool>,
+    state: State<'_, AppState>,
+) -> Result<PlaySession, String> {
+    mutate_engine(&state.engine, |guard| {
+        guard.begin_play_snapshot();
+        let mut session = PlaySession::start(
+            guard.mission.as_ref(),
+            &guard.document,
+            guard.game.as_deref(),
+        );
+        if auto_start_command.unwrap_or(true)
+            && let Some(ref m) = guard.mission
+        {
+            session.apply_input(
+                PlayInput::Command {
+                    text: m.normalized_command(),
+                },
+                Some(m),
+                &mut guard.document,
+                guard.game.as_deref(),
+            );
+        }
+        let (cam_pos, cam_target) = session.follow_camera();
+        guard.camera.position = cam_pos;
+        guard.camera.target = cam_target;
+        let out = session.clone();
+        guard.play_session = Some(session);
+        guard.bump_scene();
+        guard.bump_camera();
+        Ok(out)
+    })
+}
+
+#[tauri::command]
+fn play_stop(state: State<'_, AppState>) -> Result<(), String> {
+    mutate_engine(&state.engine, |guard| {
+        guard.restore_play_snapshot();
+        guard.bump_scene();
+        Ok(())
+    })
+}
+
+#[tauri::command]
+fn play_step(input: PlayInput, state: State<'_, AppState>) -> Result<PlaySession, String> {
+    mutate_engine(&state.engine, |guard| {
+        if guard.play_session.is_none() {
+            guard.begin_play_snapshot();
+            guard.play_session = Some(PlaySession::start(
+                guard.mission.as_ref(),
+                &guard.document,
+                guard.game.as_deref(),
+            ));
+        }
+        let mission = guard.mission.clone();
+        let game = guard.game.clone();
+        let session = guard.play_session.as_mut().expect("play_session present");
+        session.apply_input(input, mission.as_ref(), &mut guard.document, game.as_deref());
+        let (cam_pos, cam_target) = session.follow_camera();
+        let out = session.clone();
+        guard.camera.position = cam_pos;
+        guard.camera.target = cam_target;
+        guard.bump_scene();
+        guard.bump_camera();
+        Ok(out)
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+#[tauri::command]
+async fn record_scene_video(
+    mode: String,
+    output_path: String,
+    shot_id: Option<String>,
+    width: Option<u32>,
+    height: Option<u32>,
+    fps: Option<u32>,
+    burn_hud: Option<bool>,
+    storyboard_path: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<RecordResult, String> {
+    let (snap, rec_mode) = {
+        let guard = state.engine.lock().map_err(|e| e.to_string())?;
+        let snap = RenderSnapshot::from_state(&guard);
+        let rec_mode = match mode.as_str() {
+            "shot" => {
+                let shot = if let Some(ref sid) = shot_id {
+                    guard
+                        .mission
+                        .as_ref()
+                        .and_then(|m| m.shots.iter().find(|s| s.id == *sid))
+                        .cloned()
+                        .ok_or_else(|| format!("shot '{sid}' not found"))?
+                } else {
+                    guard
+                        .mission
+                        .as_ref()
+                        .and_then(|m| m.shots.first())
+                        .cloned()
+                        .ok_or_else(|| "active mission has no camera shots".to_string())?
+                };
+                RecordMode::Shot { shot }
+            }
+            "replay" => {
+                let frames = guard
+                    .play_session
+                    .as_ref()
+                    .map(|p| p.replay_frames.clone())
+                    .or_else(|| {
+                        guard
+                            .last_playtest
+                            .as_ref()
+                            .map(|r| r.final_state.replay_frames.clone())
+                    })
+                    .ok_or_else(|| "no replay frames recorded yet — play or run a playtest first".to_string())?;
+                RecordMode::Replay {
+                    frames,
+                    player_skin: guard.mission.as_ref().map(|m| m.player_skin).unwrap_or(0),
+                    mission_title: guard.mission.as_ref().map(|m| m.title.clone()),
+                }
+            }
+            _ => RecordMode::Orbit {
+                center: guard.camera.target,
+                radius: 24.0,
+                height: 10.0,
+                duration_sec: 3.0,
+                caption: guard
+                    .mission
+                    .as_ref()
+                    .map(|m| m.title.clone())
+                    .or_else(|| Some("Haumea Scene Showcase".into())),
+            },
+        };
+        (snap, rec_mode)
+    };
+
+    let req = RecordRequest {
+        mode: rec_mode,
+        output_path,
+        width: width.unwrap_or(640),
+        height: height.unwrap_or(360),
+        fps: fps.unwrap_or(12),
+        burn_hud: burn_hud.unwrap_or(true),
+        show_collision: false,
+        storyboard_path,
+        keep_frames_dir: None,
+    };
+
+    tauri::async_runtime::spawn_blocking(move || record_video(&snap, &req))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let args: Vec<String> = env::args().collect();
@@ -1101,6 +1374,15 @@ pub fn run() {
             delete_object,
             undo_scene,
             redo_scene,
+            get_mission_state,
+            publish_mission,
+            get_scene_architecture,
+            export_filterscript_code,
+            save_filterscript_file,
+            play_start,
+            play_stop,
+            play_step,
+            record_scene_video,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Haumea Studio RS");

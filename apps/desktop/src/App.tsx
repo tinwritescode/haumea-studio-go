@@ -11,7 +11,9 @@ import {
   getCamera,
   getEnvironment,
   getGameSummary,
+  getMissionState,
   getScene,
+  getSceneArchitecture,
   getViewSettings,
   importPawnSource,
   isTauriRuntime,
@@ -20,7 +22,13 @@ import {
   listInteriors,
   pickAndImportPawnFile,
   pickAndMountGameDir,
+  pickAndRecordSceneVideo,
+  pickAndSaveFilterscriptFile,
   pickAndSavePawnFile,
+  playStart,
+  playStep,
+  playStop,
+  publishMission,
   redoScene,
   removeWorldBuilding,
   restoreWorldBuilding,
@@ -38,6 +46,8 @@ import {
 } from "./api";
 import { InspectorPanel } from "./components/InspectorPanel";
 import { LeftSidebar } from "./components/LeftSidebar";
+import { MissionStudioModal } from "./components/MissionStudioModal";
+import { PlayModeOverlay } from "./components/PlayModeOverlay";
 import {
   type AnimSummary,
   type CameraState,
@@ -47,10 +57,14 @@ import {
   type InteriorEntry,
   type MapCheckReport,
   type MaterialOverride,
+  type MissionStateResponse,
   type ModelCategory,
   type ModelDef,
   type PlacedObject,
+  type PlayInput,
+  type PlaySession,
   type RotationDegrees,
+  type SceneArchitecture,
   type SceneSnapshot,
   type Vec3,
   defaultModelForKind,
@@ -122,6 +136,14 @@ export function App() {
   const [wgpuPreviewUrl, setWgpuPreviewUrl] = useState<string | null>(null);
   const [mapCheck, setMapCheck] = useState<MapCheckReport | null>(null);
   const [groundWarnings, setGroundWarnings] = useState<Map<number, string>>(new Map());
+  const [missionState, setMissionState] = useState<MissionStateResponse | null>(null);
+  const [architecture, setArchitecture] = useState<SceneArchitecture | null>(null);
+  const [playSession, setPlaySession] = useState<PlaySession | null>(null);
+  const [studioModalOpen, setStudioModalOpen] = useState(false);
+  const [isLiveRecording, setIsLiveRecording] = useState(false);
+  const viewportCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const recordedChunksRef = useRef<Blob[]>([]);
   const [status, setStatus] = useState<string>(
     tauri
       ? "Ready — Live GTA SA WebGL2 + wgpu MCP Preview active."
@@ -129,7 +151,60 @@ export function App() {
   );
 
   const lastRevisionRef = useRef(-1);
+  const lastMissionRevRef = useRef(-1);
   const lastGameMountKeyRef = useRef<string | null>(null);
+
+  const toggleLiveRecording = useCallback(() => {
+    if (isLiveRecording) {
+      mediaRecorderRef.current?.stop();
+      setIsLiveRecording(false);
+      return;
+    }
+    const canvas = viewportCanvasRef.current;
+    if (!canvas || typeof MediaRecorder === "undefined") {
+      setStatus("Live canvas recorder unavailable in this WebView.");
+      return;
+    }
+    try {
+      const stream = canvas.captureStream(30);
+      const mimeCandidates = [
+        "video/webm;codecs=vp9",
+        "video/webm;codecs=vp8",
+        "video/webm",
+        "video/mp4",
+      ];
+      const chosenMime =
+        typeof MediaRecorder.isTypeSupported === "function"
+          ? mimeCandidates.find((m) => MediaRecorder.isTypeSupported(m))
+          : undefined;
+      const rec = chosenMime
+        ? new MediaRecorder(stream, { mimeType: chosenMime })
+        : new MediaRecorder(stream);
+      const ext = chosenMime?.includes("mp4") ? "mp4" : "webm";
+      recordedChunksRef.current = [];
+      rec.ondataavailable = (ev) => {
+        if (ev.data.size > 0) recordedChunksRef.current.push(ev.data);
+      };
+      rec.onstop = () => {
+        const blob = new Blob(recordedChunksRef.current, {
+          type: chosenMime ?? "video/webm",
+        });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `haumea_live_${Date.now()}.${ext}`;
+        a.click();
+        window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+        setStatus(`Saved live ${ext.toUpperCase()} recording (${Math.round(blob.size / 1024)} KB).`);
+      };
+      mediaRecorderRef.current = rec;
+      rec.start();
+      setIsLiveRecording(true);
+      setStatus(`Recording live 3D viewport (.${ext}) — click Stop REC to save.`);
+    } catch (err: unknown) {
+      setStatus(`Live REC failed: ${String(err)}`);
+    }
+  }, [isLiveRecording]);
 
   const applySceneSnapshot = useCallback((next: SceneSnapshot) => {
     if (next.scene_revision <= lastRevisionRef.current) return;
@@ -148,8 +223,9 @@ export function App() {
         getCamera(),
         getEnvironment(),
         getViewSettings(),
+        getMissionState(),
       ])
-        .then(([s, g, cam, env, view]) => {
+        .then(([s, g, cam, env, view, ms]) => {
           if (!active) return;
           applySceneSnapshot(s);
           const nextMountKey = g ? `${g.game_dir}#${g.mount_epoch}` : null;
@@ -164,6 +240,18 @@ export function App() {
           setInterior(view.interior);
           setAllInteriors(view.all_interiors);
           setShowCollision(view.collision);
+          setMissionState(ms);
+          setPlaySession(ms.play_session);
+          // Skip heavy full-scene architecture raycasts during rapid 8Hz Play Mode ticks
+          const missionChanged = ms.mission_revision !== lastMissionRevRef.current;
+          if (!ms.play_session?.active || missionChanged) {
+            lastMissionRevRef.current = ms.mission_revision;
+            void getSceneArchitecture()
+              .then((arch) => {
+                if (active) setArchitecture(arch);
+              })
+              .catch(() => {});
+          }
         })
         .catch((err: unknown) => {
           if (active) setStatus(`Sync error: ${String(err)}`);
@@ -496,6 +584,41 @@ export function App() {
           <button type="button" onClick={() => void handleCaptureWgpuModal()} disabled={!tauri}>
             MCP Preview
           </button>
+          <button type="button" onClick={() => setStudioModalOpen(true)}>
+            Mission / MCP
+          </button>
+          <button
+            type="button"
+            className={playSession?.active ? "active" : ""}
+            disabled={!tauri}
+            onClick={() => {
+              if (!tauri) return;
+              if (playSession?.active) {
+                void playStop()
+                  .then(() => {
+                    setPlaySession(null);
+                    setStatus("Exited Play Mode.");
+                  })
+                  .catch((err: unknown) => setStatus(`Stop play failed: ${String(err)}`));
+              } else {
+                void playStart(true)
+                  .then((ps) => {
+                    setPlaySession(ps);
+                    setStatus(`Play Mode active — ${ps.objective}`);
+                  })
+                  .catch((err: unknown) => setStatus(`Play Mode failed: ${String(err)}`));
+              }
+            }}
+          >
+            {playSession?.active ? "Stop Play" : "Play"}
+          </button>
+          <button
+            type="button"
+            className={isLiveRecording ? "rec-active" : ""}
+            onClick={toggleLiveRecording}
+          >
+            {isLiveRecording ? "Stop REC" : "REC"}
+          </button>
         </div>
 
         <div className="toolbar-group">
@@ -622,6 +745,8 @@ export function App() {
           objects={scene.objects}
           removals={scene.removals}
           groundWarnings={groundWarnings}
+          architecture={architecture}
+          activeStageId={playSession?.current_stage_id ?? null}
           selectedId={selectedId}
           selectedObj={selectedObj}
           modelQuery={modelQuery}
@@ -658,6 +783,16 @@ export function App() {
               })
               .catch((err: unknown) => setStatus(`Apply anim failed: ${String(err)}`));
           }}
+          onRefreshArchitecture={() => {
+            if (!tauri) return;
+            void getSceneArchitecture()
+              .then(setArchitecture)
+              .catch((err: unknown) => setStatus(`Architecture refresh failed: ${String(err)}`));
+          }}
+          onFocusPosition={(pos) => {
+            void handleTeleport(pos[0], pos[1], pos[2], interior);
+          }}
+          onOpenMissionStudio={() => setStudioModalOpen(true)}
         />
 
         <section className="viewport-area">
@@ -673,6 +808,7 @@ export function App() {
             pickWorldMode={pickWorldMode}
             externalCamera={externalCamera}
             animPlayback={animPlayback}
+            playSession={playSession}
             onSelect={(id) => {
               setSelectedId(id);
               if (id !== null) setPickedWorld(null);
@@ -686,7 +822,43 @@ export function App() {
             onAnimTimeTick={(t) =>
               setAnimPlayback((prev) => (prev ? { ...prev, timeSec: t } : null))
             }
+            onCanvasReady={(c) => {
+              viewportCanvasRef.current = c;
+            }}
           />
+          {playSession?.active && (
+            <PlayModeOverlay
+              session={playSession}
+              onStep={(input: PlayInput) => {
+                if (!tauri) return;
+                void playStep(input)
+                  .then((next) => setPlaySession(next))
+                  .catch((err: unknown) => setStatus(`Play step error: ${String(err)}`));
+              }}
+              onStop={() => {
+                if (!tauri) return;
+                void playStop()
+                  .then(() => {
+                    setPlaySession(null);
+                    setStatus("Exited Play Mode.");
+                  })
+                  .catch(() => {});
+              }}
+              onRecordReplay={() => {
+                if (!tauri) return;
+                setStatus("Rendering Play Mode replay MP4 via wgpu + ffmpeg…");
+                void pickAndRecordSceneVideo({ mode: "replay" })
+                  .then((res) => {
+                    if (res) {
+                      setStatus(
+                        `Saved replay video (${res.frames_rendered} frames, ${res.encoder}): ${res.output_path}`,
+                      );
+                    }
+                  })
+                  .catch((err: unknown) => setStatus(`Replay video failed: ${String(err)}`));
+              }}
+            />
+          )}
         </section>
 
         <InspectorPanel
@@ -876,6 +1048,56 @@ export function App() {
             )}
           </div>
         </div>
+      )}
+
+      {studioModalOpen && (
+        <MissionStudioModal
+          tauri={tauri}
+          missionState={missionState}
+          isLiveRecording={isLiveRecording}
+          onClose={() => setStudioModalOpen(false)}
+          onPublishMission={async (mission) => {
+            if (!tauri) return;
+            const next = await publishMission({ mission });
+            setMissionState(next);
+            const arch = await getSceneArchitecture();
+            setArchitecture(arch);
+            setStatus(`Published mission to live scene (${arch.summary.stage_count} stages).`);
+          }}
+          onSaveFilterscript={async () => {
+            if (!tauri) return;
+            const saved = await pickAndSaveFilterscriptFile();
+            if (saved) setStatus(`Saved Filterscript .pwn to ${saved}`);
+          }}
+          onStartPlay={async () => {
+            if (!tauri) return;
+            const ps = await playStart(true);
+            setPlaySession(ps);
+            setStudioModalOpen(false);
+            setStatus(`Play Mode active — ${ps.objective}`);
+          }}
+          onRecordVideo={async (mode) => {
+            if (!tauri) return;
+            setStatus(`Rendering ${mode} video via wgpu + ffmpeg…`);
+            try {
+              const res = await pickAndRecordSceneVideo({ mode });
+              if (res) {
+                setStatus(
+                  `Rendered ${res.frames_rendered} frames (${res.encoder}) -> ${res.output_path}`,
+                );
+              } else {
+                setStatus("Video render canceled.");
+              }
+            } catch (err: unknown) {
+              setStatus(`Video render failed: ${String(err)}`);
+              throw err;
+            }
+          }}
+          onToggleLiveWebmRecord={() => {
+            setStudioModalOpen(false);
+            toggleLiveRecording();
+          }}
+        />
       )}
 
       {pawnModal && (

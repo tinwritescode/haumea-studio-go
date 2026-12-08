@@ -1,4 +1,6 @@
+pub mod architecture;
 pub mod col;
+pub mod filterscript;
 pub mod game;
 pub mod ide;
 pub mod ifp;
@@ -6,6 +8,8 @@ pub mod img;
 pub mod ipl;
 pub mod mapcheck;
 pub mod math;
+pub mod mission;
 pub mod pawn;
+pub mod playtest;
 pub mod rw;
 pub mod scene;

@@ -7,10 +7,12 @@ import type {
   ModelDef,
   PlacedObject,
   RemovedBuilding,
+  SceneArchitecture,
 } from "../domain";
 import type { AnimPlaybackState } from "../viewport/SceneViewport";
+import { ArchitecturePanel } from "./ArchitecturePanel";
 
-type LeftTab = "scene" | "assets" | "anims";
+type LeftTab = "scene" | "arch" | "assets" | "anims";
 
 interface LeftSidebarProps {
   tauri: boolean;
@@ -18,6 +20,8 @@ interface LeftSidebarProps {
   objects: readonly PlacedObject[];
   removals: readonly RemovedBuilding[];
   groundWarnings: ReadonlyMap<number, string>;
+  architecture: SceneArchitecture | null;
+  activeStageId: string | null;
   selectedId: number | null;
   selectedObj: PlacedObject | null;
   modelQuery: string;
@@ -35,6 +39,9 @@ interface LeftSidebarProps {
   onSelectAnimLib: (lib: string) => void;
   onAnimPlaybackChange: (next: AnimPlaybackState | null) => void;
   onApplyAnimToSelected: (lib: string, name: string) => void;
+  onRefreshArchitecture: () => void;
+  onFocusPosition: (pos: [number, number, number]) => void;
+  onOpenMissionStudio: () => void;
 }
 
 const KIND_BADGE: Record<ElementKind, string> = {
@@ -68,6 +75,8 @@ export function LeftSidebar({
   objects,
   removals,
   groundWarnings,
+  architecture,
+  activeStageId,
   selectedId,
   selectedObj,
   modelQuery,
@@ -85,6 +94,9 @@ export function LeftSidebar({
   onSelectAnimLib,
   onAnimPlaybackChange,
   onApplyAnimToSelected,
+  onRefreshArchitecture,
+  onFocusPosition,
+  onOpenMissionStudio,
 }: LeftSidebarProps) {
   const [tab, setTab] = useState<LeftTab>("scene");
   const [quickModelId, setQuickModelId] = useState("19353");
@@ -124,6 +136,16 @@ export function LeftSidebar({
         </button>
         <button
           type="button"
+          className={tab === "arch" ? "active" : ""}
+          onClick={() => {
+            setTab("arch");
+            onRefreshArchitecture();
+          }}
+        >
+          Arch
+        </button>
+        <button
+          type="button"
           className={tab === "assets" ? "active" : ""}
           onClick={() => setTab("assets")}
         >
@@ -137,6 +159,19 @@ export function LeftSidebar({
           Anims ({animLibraries.length})
         </button>
       </div>
+
+      {tab === "arch" && (
+        <section className="panel-section grow">
+          <ArchitecturePanel
+            architecture={architecture}
+            activeStageId={activeStageId}
+            onRefresh={onRefreshArchitecture}
+            onFocusPosition={onFocusPosition}
+            onSelectObject={onSelectObject}
+            onOpenMissionStudio={onOpenMissionStudio}
+          />
+        </section>
+      )}
 
       {tab === "scene" && (
         <section className="panel-section grow">
