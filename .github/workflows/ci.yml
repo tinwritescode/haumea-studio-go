@@ -67,7 +67,10 @@ jobs:
           test "$TOTAL" = "100.0%"
           UNCOVERED=$(grep " 0$" coverage.out | wc -l)
           echo "Uncovered blocks: $UNCOVERED"
-          test "$UNCOVERED" -eq 0
+          if [ "$UNCOVERED" -ne 0 ]; then
+            grep " 0$" coverage.out
+            exit 1
+          fi
       - name: Build all Go binaries (headless, mcp, Wails desktop)
         run: |
           go build -o bin/haumea-headless ./cmd/haumea-headless

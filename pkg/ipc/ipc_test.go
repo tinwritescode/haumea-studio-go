@@ -77,6 +77,9 @@ func TestProtocolUnixAndTCPAndHelpers(t *testing.T) {
 	if !strings.HasSuffix(defaultConfigDir("linux", "/h"), ".config/Haumea") {
 		t.Fatalf("linux defaultConfigDir failed")
 	}
+	if !strings.HasSuffix(defaultConfigDir("darwin", "/h"), "Library/Application Support/Haumea") {
+		t.Fatalf("darwin defaultConfigDir failed")
+	}
 
 	// Frame edge cases: oversized response, bad readFrame lengths, write error.
 	var fb bytes.Buffer
