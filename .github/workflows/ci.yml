@@ -6,9 +6,6 @@ on:
   pull_request:
     branches: [main]
 
-env:
-  CARGO_TERM_COLOR: always
-
 jobs:
   frontend:
     name: Desktop Frontend (TypeScript & Vitest)
@@ -32,20 +29,21 @@ jobs:
       - name: Production build
         run: pnpm --dir apps/desktop build
 
-  rust:
-    name: Rust Workspace (Clippy, Tests & Headless CLI)
+  go:
+    name: Go Workspace (100% Coverage, Vet, Wails & Golden Roundtrips)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Install Tauri Linux system libraries
+      - name: Install Wails Linux system libraries
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             libwebkit2gtk-4.1-dev \
             libgtk-3-dev \
-            libayatana-appindicator3-dev \
-            librsvg2-dev \
-            patchelf
+            pkg-config
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26'
       - uses: pnpm/action-setup@v4
         with:
           version: 12
@@ -54,24 +52,35 @@ jobs:
           node-version: 22
           cache: pnpm
           cache-dependency-path: apps/desktop/pnpm-lock.yaml
-      - name: Build frontend dist for Tauri compile context
+      - name: Build frontend dist for Wails production embed
         run: |
           pnpm --dir apps/desktop install --frozen-lockfile
           pnpm --dir apps/desktop build
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
-      - uses: Swatinem/rust-cache@v2
-      - name: Clippy (-D warnings)
-        run: cargo clippy --workspace --all-targets -- -D warnings
-      - name: Workspace tests
-        run: cargo test --workspace
-      - name: Build haumea-headless & verify golden Pawn roundtrips
+      - name: Go vet
+        run: go vet -tags webkit2_41 ./...
+      - name: Go tests with 100% statement coverage enforcement
         run: |
-          cargo build -p haumea-ipc --bin haumea-headless
+          go test -tags webkit2_41 -coverprofile=coverage.out ./...
+          go tool cover -func=coverage.out | tail -n 1
+          TOTAL=$(go tool cover -func=coverage.out | awk '/^total:/ {print $3}')
+          echo "Total Go statement coverage: $TOTAL"
+          test "$TOTAL" = "100.0%"
+          UNCOVERED=$(grep " 0$" coverage.out | wc -l)
+          echo "Uncovered blocks: $UNCOVERED"
+          if [ "$UNCOVERED" -ne 0 ]; then
+            grep " 0$" coverage.out
+            exit 1
+          fi
+      - name: Build all Go binaries (headless, mcp, Wails desktop)
+        run: |
+          go build -o bin/haumea-headless ./cmd/haumea-headless
+          go build -o bin/haumea-mcp ./cmd/haumea-mcp
+          go build -tags desktop,production,webkit2_41 -o bin/haumea-desktop ./cmd/haumea-desktop
+      - name: Verify golden Pawn roundtrips
+        run: |
           mkdir -p /tmp/rt_v1 /tmp/rt_v2
           for f in hv_rotation.pwn hv_native.pwn hv_streamer.pwn hv_removals.pwn; do
-            ./target/debug/haumea-headless --pawn-roundtrip "tests/fixtures/pawn/maps/$f" "/tmp/rt_v1/$f"
-            ./target/debug/haumea-headless --pawn-roundtrip "/tmp/rt_v1/$f" "/tmp/rt_v2/$f"
+            ./bin/haumea-headless --pawn-roundtrip "tests/fixtures/pawn/maps/$f" "/tmp/rt_v1/$f"
+            ./bin/haumea-headless --pawn-roundtrip "/tmp/rt_v1/$f" "/tmp/rt_v2/$f"
             diff -u "/tmp/rt_v1/$f" "/tmp/rt_v2/$f"
           done
