@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/tinwritescode/haumea-studio-go/pkg/gta"
@@ -100,8 +101,8 @@ func TestProtocolUnixAndTCPAndHelpers(t *testing.T) {
 
 	// Start Unix socket server + Client call.
 	state := NewEngineState()
-	notified := false
-	state.OnChange = func() { notified = true }
+	var notified atomic.Bool
+	state.OnChange = func() { notified.Store(true) }
 	sockDir, err := os.MkdirTemp("/tmp", "hmipc*")
 	if err != nil {
 		t.Fatal(err)
@@ -128,8 +129,8 @@ func TestProtocolUnixAndTCPAndHelpers(t *testing.T) {
 	if _, err := client.Call("place", []string{"19353", "1", "2", "3", "0", "0"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := client.Call("session_commit", nil); err != nil || !notified {
-		t.Fatalf("commit/notify failed: %v %v", err, notified)
+	if _, err := client.Call("session_commit", nil); err != nil || !notified.Load() {
+		t.Fatalf("commit/notify failed: %v %v", err, notified.Load())
 	}
 
 	// Raw error envelopes: invalid header, missing cmd, bad frame dropped, error response.
@@ -247,12 +248,12 @@ func TestProtocolUnixAndTCPAndHelpers(t *testing.T) {
 		_, _ = c2.Write(hdr[:])
 		_ = c2.Close()
 	}()
-	mockLn := &mockListener{conns: []net.Conn{c1}, closed: make(chan struct{})}
+	mockLn := &mockListener{conns: []net.Conn{c1}, closed: make(chan struct{}), done: make(chan struct{})}
 	mockSrv := &Server{listener: mockLn, state: state, sem: make(chan struct{}, 1), closed: make(chan struct{})}
 	mockSrv.sem <- struct{}{} // fill sem to force inline default branch
 	mockSrv.wg.Add(1)
 	go mockSrv.acceptLoop()
-	mockLn.waitDone()
+	<-mockLn.done
 	close(mockSrv.closed)
 	_ = mockLn.Close()
 	mockSrv.wg.Wait()
@@ -304,12 +305,6 @@ func (m *mockListener) Close() error {
 	return nil
 }
 func (m *mockListener) Addr() net.Addr { return &net.TCPAddr{} }
-func (m *mockListener) waitDone() {
-	for m.step < 2 {
-		// yield briefly until mock Accept delivered the conn
-		os.Stat(".")
-	}
-}
 
 func TestAll99IPCCommands(t *testing.T) {
 	gameDir, gm := openSyntheticGame(t)
