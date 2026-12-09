@@ -212,12 +212,13 @@ func TestProtocolUnixAndTCPAndHelpers(t *testing.T) {
 			t.Fatalf("expected client error for %s", payload)
 		}
 	}
-	// Trigger readFrame EOF on closed server & writeFrame error on closed pipe.
+	// Trigger readFrame EOF deterministically: server reads request frame, then closes without replying.
 	lnEOF, _ := net.Listen("tcp", "127.0.0.1:0")
 	pEOF := uint16(lnEOF.Addr().(*net.TCPAddr).Port)
 	go func() {
 		defer lnEOF.Close()
 		if c, err := lnEOF.Accept(); err == nil {
+			_, _ = readFrame(c, MaxRequestBytes)
 			_ = c.Close()
 		}
 	}()
